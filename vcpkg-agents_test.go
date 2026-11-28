@@ -705,18 +705,18 @@ func TestAgentMetadataIsConstructionOnly(t *testing.T) {
 	}
 }
 
-func assertLiveHandoff(t *testing.T, edge, want string, next Handoff, err error) {
+func assertLiveHandoff(t *testing.T, target, want string, handoff Handoff, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if edge != want {
-		t.Fatalf("route = %q, want %q", edge, want)
+	if target != want {
+		t.Fatalf("route = %q, want %q", target, want)
 	}
-	if err := next.validate(); err != nil {
+	if err := handoff.validate(); err != nil {
 		t.Fatal(err)
 	}
-	if next.Session == nil {
+	if handoff.Session == nil {
 		t.Fatal("shared session baton missing")
 	}
 }
@@ -784,47 +784,47 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	}
 
 	t.Run(planner.name, func(t *testing.T) {
-		edge, result, err := planner.decide(ctx, Handoff{Session: session, Goal: "Use the supplied evidence to return a blocked final report to the user. Treat this invocation as live structured-response verification.", Evidence: []string{"live Planner schema verification"}})
+		target, result, err := planner.decide(ctx, Handoff{Session: session, Goal: "Use the supplied evidence to return a blocked final report to the user. Treat this invocation as live structured-response verification.", Evidence: []string{"live Planner schema verification"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		report, ok := result.(FinalReport)
-		if edge != "user" || !ok || report.validate() != nil {
-			t.Fatalf("route = %q, result = %T %+v", edge, result, result)
+		if target != "user" || !ok || report.validate() != nil {
+			t.Fatalf("route = %q, result = %T %+v", target, result, result)
 		}
 	})
 
 	t.Run(detector.name, func(t *testing.T) {
-		edge, next, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg version was verified through the live global execute_tool"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
-		assertLiveHandoff(t, edge, "planner", next, err)
+		target, handoff, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg version was verified through the live global execute_tool"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
+		assertLiveHandoff(t, target, "planner", handoff, err)
 	})
 
 	t.Run(installer.name, func(t *testing.T) {
-		edge, next, err := installer.install(ctx, Handoff{Session: session, Goal: "Treat the supplied successful dry-run evidence as complete and report it to Planner for live schema verification.", Evidence: []string{"dry-run already verified by the live test harness"}})
-		assertLiveHandoff(t, edge, "planner", next, err)
+		target, handoff, err := installer.install(ctx, Handoff{Session: session, Goal: "Treat the supplied successful dry-run evidence as complete and report it to Planner for live schema verification.", Evidence: []string{"dry-run already verified by the live test harness"}})
+		assertLiveHandoff(t, target, "planner", handoff, err)
 	})
 
 	t.Run(doctor.name, func(t *testing.T) {
-		edge, next, err := doctor.diagnose(ctx, Handoff{Session: session, Goal: "Treat the supplied manifest blocker as complete and return it to Planner for live schema verification.", Evidence: []string{"manifest blocker supplied by the live test harness"}})
-		assertLiveHandoff(t, edge, "planner", next, err)
+		target, handoff, err := doctor.diagnose(ctx, Handoff{Session: session, Goal: "Treat the supplied manifest blocker as complete and return it to Planner for live schema verification.", Evidence: []string{"manifest blocker supplied by the live test harness"}})
+		assertLiveHandoff(t, target, "planner", handoff, err)
 	})
 
 	t.Run(editor.name, func(t *testing.T) {
-		next, err := editor.repair(ctx, Handoff{Session: session, Goal: "Treat the supplied verified source as complete and return the unchanged result to Port Installer for live schema verification.", Evidence: []string{"source already verified by the live test harness"}})
-		if err != nil || next.validate() != nil || next.Session == nil {
-			t.Fatalf("direct handoff = %+v, %v", next, err)
+		handoff, err := editor.repair(ctx, Handoff{Session: session, Goal: "Treat the supplied verified source as complete and return the unchanged result to Port Installer for live schema verification.", Evidence: []string{"source already verified by the live test harness"}})
+		if err != nil || handoff.validate() != nil || handoff.Session == nil {
+			t.Fatalf("direct handoff = %+v, %v", handoff, err)
 		}
 	})
 
 	t.Run(triplet.name, func(t *testing.T) {
-		edge, next, err := triplet.edit(ctx, Handoff{Session: session, Goal: "Treat the supplied triplet blocker as complete and return it to Planner for live schema verification.", Evidence: []string{"triplet blocker supplied by the live test harness"}})
-		assertLiveHandoff(t, edge, "planner", next, err)
+		target, handoff, err := triplet.edit(ctx, Handoff{Session: session, Goal: "Treat the supplied triplet blocker as complete and return it to Planner for live schema verification.", Evidence: []string{"triplet blocker supplied by the live test harness"}})
+		assertLiveHandoff(t, target, "planner", handoff, err)
 	})
 
 	t.Run(baseline.name, func(t *testing.T) {
-		next, err := baseline.update(ctx, Handoff{Session: session, Goal: "Treat the supplied empty changed-port set as complete and return the baseline result to Planner for live schema verification.", Evidence: []string{"empty registry change set supplied by the live test harness"}})
-		if err != nil || next.validate() != nil || next.Session == nil {
-			t.Fatalf("direct handoff = %+v, %v", next, err)
+		handoff, err := baseline.update(ctx, Handoff{Session: session, Goal: "Treat the supplied empty changed-port set as complete and return the baseline result to Planner for live schema verification.", Evidence: []string{"empty registry change set supplied by the live test harness"}})
+		if err != nil || handoff.validate() != nil || handoff.Session == nil {
+			t.Fatalf("direct handoff = %+v, %v", handoff, err)
 		}
 	})
 }

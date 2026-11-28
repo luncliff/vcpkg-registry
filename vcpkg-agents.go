@@ -1365,31 +1365,31 @@ func (planner *Planner) Run(ctx context.Context,
 	errorsOut chan<- error, wait *sync.WaitGroup) {
 	defer wait.Done()
 	for {
-		var edge string
+		var target string
 		var result any
 		var err error
 		select {
 		case <-ctx.Done():
 			return
 		case message := <-requests:
-			edge, result, err = planner.decide(ctx, message)
+			target, result, err = planner.decide(ctx, message)
 		case message := <-environments:
-			edge, result, err = planner.decide(ctx, message)
+			target, result, err = planner.decide(ctx, message)
 		case message := <-installs:
-			edge, result, err = planner.decide(ctx, message)
+			target, result, err = planner.decide(ctx, message)
 		case message := <-blockers:
-			edge, result, err = planner.decide(ctx, message)
+			target, result, err = planner.decide(ctx, message)
 		case message := <-reinstalls:
-			edge, result, err = planner.decide(ctx, message)
+			target, result, err = planner.decide(ctx, message)
 		case message := <-baselines:
-			edge, result, err = planner.decide(ctx, message)
+			target, result, err = planner.decide(ctx, message)
 		}
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", planner.name, err)
 			return
 		}
-		slog.Info("handoff", "agent", planner.name, "target", edge)
-		switch edge {
+		slog.Info("handoff", "agent", planner.name, "target", target)
+		switch target {
 		case "environment-detector":
 			select {
 			case detect <- result.(Handoff):
@@ -1450,8 +1450,8 @@ func (planner *Planner) decide(ctx context.Context, message Handoff) (string, an
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
 		return "", nil, err
 	}
-	for edge, raw := range response {
-		if edge == "user" {
+	for target, raw := range response {
+		if target == "user" {
 			var report FinalReport
 			if err := json.Unmarshal(raw, &report); err != nil {
 				return "", nil, err
@@ -1459,17 +1459,17 @@ func (planner *Planner) decide(ctx context.Context, message Handoff) (string, an
 			if err := report.validate(); err != nil {
 				return "", nil, err
 			}
-			return edge, report, nil
+			return target, report, nil
 		}
-		var next Handoff
-		if err := json.Unmarshal(raw, &next); err != nil {
+		var handoff Handoff
+		if err := json.Unmarshal(raw, &handoff); err != nil {
 			return "", nil, err
 		}
-		if err := next.validate(); err != nil {
+		if err := handoff.validate(); err != nil {
 			return "", nil, err
 		}
-		next.Session = message.Session
-		return edge, next, nil
+		handoff.Session = message.Session
+		return target, handoff, nil
 	}
 	return "", nil, errors.New("Planner returned without a route")
 }
@@ -1500,32 +1500,32 @@ func (detector *EnvironmentDetector) definition() copilot.CustomAgentConfig {
 func (detector *EnvironmentDetector) Run(ctx context.Context, requests, hostRequests <-chan Handoff, planner, triplet chan<- Handoff, errorsOut chan<- error, wait *sync.WaitGroup) {
 	defer wait.Done()
 	for {
-		var edge string
-		var next Handoff
+		var target string
+		var handoff Handoff
 		var err error
 		select {
 		case <-ctx.Done():
 			return
 		case received := <-requests:
-			edge, next, err = detector.detect(ctx, received)
+			target, handoff, err = detector.detect(ctx, received)
 		case received := <-hostRequests:
-			edge, next, err = detector.detect(ctx, received)
+			target, handoff, err = detector.detect(ctx, received)
 		}
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", detector.name, err)
 			return
 		}
-		slog.Info("handoff", "agent", detector.name, "target", edge)
-		switch edge {
+		slog.Info("handoff", "agent", detector.name, "target", target)
+		switch target {
 		case "planner":
 			select {
-			case planner <- next:
+			case planner <- handoff:
 			case <-ctx.Done():
 				return
 			}
 		case "triplet-editor":
 			select {
-			case triplet <- next:
+			case triplet <- handoff:
 			case <-ctx.Done():
 				return
 			}
@@ -1563,16 +1563,16 @@ func (detector *EnvironmentDetector) detect(ctx context.Context, message Handoff
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
 		return "", Handoff{}, err
 	}
-	for edge, raw := range response {
-		var next Handoff
-		if err := json.Unmarshal(raw, &next); err != nil {
+	for target, raw := range response {
+		var handoff Handoff
+		if err := json.Unmarshal(raw, &handoff); err != nil {
 			return "", Handoff{}, err
 		}
-		if err := next.validate(); err != nil {
+		if err := handoff.validate(); err != nil {
 			return "", Handoff{}, err
 		}
-		next.Session = message.Session
-		return edge, next, nil
+		handoff.Session = message.Session
+		return target, handoff, nil
 	}
 	return "", Handoff{}, errors.New("Environment Detector returned without a route")
 }
@@ -1606,32 +1606,32 @@ func (installer *PortInstaller) definition() copilot.CustomAgentConfig {
 func (installer *PortInstaller) Run(ctx context.Context, requests, retries <-chan Handoff, doctor, planner chan<- Handoff, errorsOut chan<- error, wait *sync.WaitGroup) {
 	defer wait.Done()
 	for {
-		var edge string
-		var next Handoff
+		var target string
+		var handoff Handoff
 		var err error
 		select {
 		case <-ctx.Done():
 			return
 		case received := <-requests:
-			edge, next, err = installer.install(ctx, received)
+			target, handoff, err = installer.install(ctx, received)
 		case received := <-retries:
-			edge, next, err = installer.install(ctx, received)
+			target, handoff, err = installer.install(ctx, received)
 		}
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", installer.name, err)
 			return
 		}
-		slog.Info("handoff", "agent", installer.name, "target", edge)
-		switch edge {
+		slog.Info("handoff", "agent", installer.name, "target", target)
+		switch target {
 		case "port-doctor":
 			select {
-			case doctor <- next:
+			case doctor <- handoff:
 			case <-ctx.Done():
 				return
 			}
 		case "planner":
 			select {
-			case planner <- next:
+			case planner <- handoff:
 			case <-ctx.Done():
 				return
 			}
@@ -1669,16 +1669,16 @@ func (installer *PortInstaller) install(ctx context.Context, message Handoff) (s
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
 		return "", Handoff{}, err
 	}
-	for edge, raw := range response {
-		var next Handoff
-		if err := json.Unmarshal(raw, &next); err != nil {
+	for target, raw := range response {
+		var handoff Handoff
+		if err := json.Unmarshal(raw, &handoff); err != nil {
 			return "", Handoff{}, err
 		}
-		if err := next.validate(); err != nil {
+		if err := handoff.validate(); err != nil {
 			return "", Handoff{}, err
 		}
-		next.Session = message.Session
-		return edge, next, nil
+		handoff.Session = message.Session
+		return target, handoff, nil
 	}
 	return "", Handoff{}, errors.New("Port Installer returned without a route")
 }
@@ -1718,28 +1718,28 @@ func (doctor *PortDoctor) Run(ctx context.Context, input <-chan Handoff, editor,
 			message = received
 		}
 
-		edge, next, err := doctor.diagnose(ctx, message)
+		target, handoff, err := doctor.diagnose(ctx, message)
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", doctor.name, err)
 			return
 		}
-		slog.Info("handoff", "agent", doctor.name, "target", edge)
-		switch edge {
+		slog.Info("handoff", "agent", doctor.name, "target", target)
+		switch target {
 		case "port-editor":
 			select {
-			case editor <- next:
+			case editor <- handoff:
 			case <-ctx.Done():
 				return
 			}
 		case "triplet-editor":
 			select {
-			case triplet <- next:
+			case triplet <- handoff:
 			case <-ctx.Done():
 				return
 			}
 		case "planner":
 			select {
-			case planner <- next:
+			case planner <- handoff:
 			case <-ctx.Done():
 				return
 			}
@@ -1778,16 +1778,16 @@ func (doctor *PortDoctor) diagnose(ctx context.Context, message Handoff) (string
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
 		return "", Handoff{}, err
 	}
-	for edge, raw := range response {
-		var next Handoff
-		if err := json.Unmarshal(raw, &next); err != nil {
+	for target, raw := range response {
+		var handoff Handoff
+		if err := json.Unmarshal(raw, &handoff); err != nil {
 			return "", Handoff{}, err
 		}
-		if err := next.validate(); err != nil {
+		if err := handoff.validate(); err != nil {
 			return "", Handoff{}, err
 		}
-		next.Session = message.Session
-		return edge, next, nil
+		handoff.Session = message.Session
+		return target, handoff, nil
 	}
 	return "", Handoff{}, errors.New("Port Doctor returned without a route")
 }
@@ -1826,14 +1826,14 @@ func (editor *PortEditor) Run(ctx context.Context, input <-chan Handoff, retries
 			message = received
 		}
 
-		next, err := editor.repair(ctx, message)
+		handoff, err := editor.repair(ctx, message)
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", editor.name, err)
 			return
 		}
 		slog.Info("handoff", "agent", editor.name, "target", "port-installer")
 		select {
-		case retries <- next:
+		case retries <- handoff:
 		case <-ctx.Done():
 			return
 		}
@@ -1860,18 +1860,18 @@ func (editor *PortEditor) repair(ctx context.Context, message Handoff) (Handoff,
 	if err != nil {
 		return Handoff{}, err
 	}
-	var next Handoff
-	if err := json.Unmarshal([]byte(content), &next); err != nil {
+	var handoff Handoff
+	if err := json.Unmarshal([]byte(content), &handoff); err != nil {
 		return Handoff{}, fmt.Errorf("decode structured response: %w", err)
 	}
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
 		return Handoff{}, err
 	}
-	if err := next.validate(); err != nil {
+	if err := handoff.validate(); err != nil {
 		return Handoff{}, err
 	}
-	next.Session = message.Session
-	return next, nil
+	handoff.Session = message.Session
+	return handoff, nil
 }
 
 type TripletEditor struct {
@@ -1899,32 +1899,32 @@ func (editor *TripletEditor) definition() copilot.CustomAgentConfig {
 func (editor *TripletEditor) Run(ctx context.Context, goals, hostFacts <-chan Handoff, detector, planner chan<- Handoff, errorsOut chan<- error, wait *sync.WaitGroup) {
 	defer wait.Done()
 	for {
-		var edge string
-		var next Handoff
+		var target string
+		var handoff Handoff
 		var err error
 		select {
 		case <-ctx.Done():
 			return
 		case received := <-goals:
-			edge, next, err = editor.edit(ctx, received)
+			target, handoff, err = editor.edit(ctx, received)
 		case received := <-hostFacts:
-			edge, next, err = editor.edit(ctx, received)
+			target, handoff, err = editor.edit(ctx, received)
 		}
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", editor.name, err)
 			return
 		}
-		slog.Info("handoff", "agent", editor.name, "target", edge)
-		switch edge {
+		slog.Info("handoff", "agent", editor.name, "target", target)
+		switch target {
 		case "environment-detector":
 			select {
-			case detector <- next:
+			case detector <- handoff:
 			case <-ctx.Done():
 				return
 			}
 		case "planner":
 			select {
-			case planner <- next:
+			case planner <- handoff:
 			case <-ctx.Done():
 				return
 			}
@@ -1962,16 +1962,16 @@ func (editor *TripletEditor) edit(ctx context.Context, message Handoff) (string,
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
 		return "", Handoff{}, err
 	}
-	for edge, raw := range response {
-		var next Handoff
-		if err := json.Unmarshal(raw, &next); err != nil {
+	for target, raw := range response {
+		var handoff Handoff
+		if err := json.Unmarshal(raw, &handoff); err != nil {
 			return "", Handoff{}, err
 		}
-		if err := next.validate(); err != nil {
+		if err := handoff.validate(); err != nil {
 			return "", Handoff{}, err
 		}
-		next.Session = message.Session
-		return edge, next, nil
+		handoff.Session = message.Session
+		return target, handoff, nil
 	}
 	return "", Handoff{}, errors.New("Triplet Editor returned without a route")
 }
@@ -2012,14 +2012,14 @@ func (updater *BaselineUpdater) Run(ctx context.Context, input <-chan Handoff, r
 			message = received
 		}
 
-		next, err := updater.update(ctx, message)
+		handoff, err := updater.update(ctx, message)
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", updater.name, err)
 			return
 		}
 		slog.Info("handoff", "agent", updater.name, "target", "planner")
 		select {
-		case reports <- next:
+		case reports <- handoff:
 		case <-ctx.Done():
 			return
 		}
@@ -2046,18 +2046,18 @@ func (updater *BaselineUpdater) update(ctx context.Context, message Handoff) (Ha
 	if err != nil {
 		return Handoff{}, err
 	}
-	var next Handoff
-	if err := json.Unmarshal([]byte(content), &next); err != nil {
+	var handoff Handoff
+	if err := json.Unmarshal([]byte(content), &handoff); err != nil {
 		return Handoff{}, fmt.Errorf("decode structured response: %w", err)
 	}
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
 		return Handoff{}, err
 	}
-	if err := next.validate(); err != nil {
+	if err := handoff.validate(); err != nil {
 		return Handoff{}, err
 	}
-	next.Session = message.Session
-	return next, nil
+	handoff.Session = message.Session
+	return handoff, nil
 }
 
 type commandParams struct {
