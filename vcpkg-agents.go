@@ -153,8 +153,7 @@ type RuntimeConfig struct {
 	Variables        []VariableStatus
 	Warnings         []string
 	Blockers         []string
-	SecretValues     []string
-	VcpkgEnv         []string
+	VcpkgEnv         VcpkgEnvironment
 	InitialDirty     []string
 	LogDirectory     string
 	WriteScopes      map[string]bool
@@ -193,23 +192,23 @@ func LoadRuntimeConfig(options Options) (*RuntimeConfig, error) {
 	if copilotPath != "" {
 		toolPaths["copilot"] = copilotPath
 	}
-	secretValues := collectSecretValues()
-	env := scrubbedVcpkgEnvironment(os.Environ(), nil)
-	printed, printOutput, printErr := loadVcpkgConfiguration(options, wd, manifestRoot, vcpkgPath, env)
-	roots := printed.roots(options, vcpkgPath)
+	vcpkgEnvironment := NewVcpkgEnvironment(os.Environ())
+	printed, printOutput, printErr := loadVcpkgConfiguration(options, wd, manifestRoot, vcpkgPath, vcpkgEnvironment.CommandEnvironment())
+	environmentRoot := vcpkgEnvironment.Root()
+	roots := printed.roots(options, vcpkgPath, environmentRoot)
 	logDirectory, err := createLogDirectory(options.LogRoot)
 	if err != nil {
 		return nil, err
 	}
-	overlays := existingCleanPaths(append(append([]string(nil), options.OverlayPorts...), splitPathList(os.Getenv("VCPKG_OVERLAY_PORTS"))...))
-	overlayTriplets := existingCleanPaths(append(append([]string(nil), options.OverlayTriplets...), splitPathList(os.Getenv("VCPKG_OVERLAY_TRIPLETS"))...))
+	overlays := existingCleanPaths(append(append([]string(nil), options.OverlayPorts...), vcpkgEnvironment.OverlayPorts()...))
+	overlayTriplets := existingCleanPaths(append(append([]string(nil), options.OverlayTriplets...), vcpkgEnvironment.OverlayTriplets()...))
 	scenario, overlays, overlayTriplets := resolveScenario(printed.ManifestModeEnabled, manifestRoot, workspace, overlays, overlayTriplets)
-	variables, warnings, blockers := inspectVcpkgVariables()
-	if envRoot := cleanPath(os.Getenv("VCPKG_ROOT")); envRoot != "" && roots.Vcpkg != "" && !samePath(envRoot, roots.Vcpkg) {
+	variables, warnings, blockers := vcpkgEnvironment.Inspect()
+	if environmentRoot != "" && roots.Vcpkg != "" && !samePath(environmentRoot, roots.Vcpkg) {
 		warnings = append(warnings, "VCPKG_ROOT differs from the root resolved by vcpkg: vcpkg ignores the mismatching value")
 	}
 	if printErr != nil {
-		diagnostic := redactText(string(printOutput), secretValues)
+		diagnostic := redactText(string(printOutput))
 		if diagnostic == "" {
 			diagnostic = printErr.Error()
 		}
@@ -236,8 +235,7 @@ func LoadRuntimeConfig(options Options) (*RuntimeConfig, error) {
 		Variables:        variables,
 		Warnings:         uniqueStrings(warnings),
 		Blockers:         uniqueStrings(blockers),
-		SecretValues:     secretValues,
-		VcpkgEnv:         env,
+		VcpkgEnv:         vcpkgEnvironment,
 		InitialDirty:     gitDirtyPaths(workspace, toolPaths["git"]),
 		LogDirectory:     logDirectory,
 		WriteScopes:      writeScopes,
@@ -293,9 +291,9 @@ func loadVcpkgConfiguration(options Options, wd, manifestRoot, vcpkgPath string,
 	return printed, printOutput, printErr
 }
 
-func (printed vcpkgConfiguration) roots(options Options, vcpkgPath string) VcpkgRoots {
+func (printed vcpkgConfiguration) roots(options Options, vcpkgPath, environmentRoot string) VcpkgRoots {
 	roots := VcpkgRoots{
-		Vcpkg:      cleanPath(firstNonEmpty(printed.VcpkgRoot, options.VcpkgRoot, os.Getenv("VCPKG_ROOT"))),
+		Vcpkg:      cleanPath(firstNonEmpty(printed.VcpkgRoot, options.VcpkgRoot, environmentRoot)),
 		Buildtrees: cleanPath(firstNonEmpty(printed.Buildtrees, options.BuildtreesRoot)),
 		Downloads:  cleanPath(printed.Downloads),
 		Installed:  cleanPath(firstNonEmpty(printed.Installed, options.InstallRoot)),
@@ -378,16 +376,6 @@ func copilotCLIPath() (string, error) {
 		return "", nil
 	}
 	return filepath.Abs(path)
-}
-func splitPathList(value string) []string {
-	var paths []string
-	for _, entry := range filepath.SplitList(value) {
-		entry = strings.TrimSpace(entry)
-		if entry != "" {
-			paths = append(paths, entry)
-		}
-	}
-	return paths
 }
 func existingCleanPaths(paths []string) []string {
 	seen := make(map[string]struct{})
@@ -546,8 +534,70 @@ func defaultWriteScopes(scenario string) map[string]bool {
 	}
 	return map[string]bool{"ports": true, "triplets": true, "versions": true, "commit": true}
 }
-func inspectVcpkgVariables() ([]VariableStatus, []string, []string) {
-	names := []string{"VCPKG_ROOT", "VCPKG_DOWNLOADS", "VCPKG_DEFAULT_TRIPLET", "VCPKG_DEFAULT_HOST_TRIPLET", "VCPKG_OVERLAY_PORTS", "VCPKG_OVERLAY_TRIPLETS", "VCPKG_BINARY_SOURCES", "VCPKG_DEFAULT_BINARY_CACHE", "VCPKG_BINARY_CACHE_COMPRESSION_LEVEL", "VCPKG_NUGET_REPOSITORY", "VCPKG_USE_NUGET_CACHE", "VCPKG_FEATURE_FLAGS", "VCPKG_KEEP_ENV_VARS", "VCPKG_MAX_CONCURRENCY", "VCPKG_FORCE_SYSTEM_BINARIES", "VCPKG_FORCE_DOWNLOADED_BINARIES", "VCPKG_DISABLE_METRICS", "VCPKG_NO_CI", "X_VCPKG_ASSET_SOURCES", "X_VCPKG_REGISTRIES_CACHE", "X_VCPKG_RECURSIVE_DATA"}
+
+type VcpkgEnvironment struct {
+	values    []string
+	variables []VariableStatus
+	warnings  []string
+	blockers  []string
+}
+
+func NewVcpkgEnvironment(values []string) VcpkgEnvironment {
+	environment := VcpkgEnvironment{}
+	environment.values = environment.Scrub(values, nil)
+	return environment
+}
+
+func (environment VcpkgEnvironment) CommandEnvironment() []string {
+	return slices.Clone(environment.values)
+}
+
+func (environment *VcpkgEnvironment) Inspect() ([]VariableStatus, []string, []string) {
+	environment.variables = nil
+	environment.warnings = nil
+	environment.blockers = nil
+	for _, name := range environment.variableNames() {
+		environment.inspect(name)
+	}
+	return environment.variables, uniqueStrings(environment.warnings), uniqueStrings(environment.blockers)
+}
+
+func (VcpkgEnvironment) pathList(value string) []string {
+	var paths []string
+	for _, entry := range filepath.SplitList(value) {
+		entry = strings.TrimSpace(entry)
+		if entry != "" {
+			paths = append(paths, entry)
+		}
+	}
+	return paths
+}
+
+func (VcpkgEnvironment) Root() string {
+	return cleanPath(os.Getenv("VCPKG_ROOT"))
+}
+
+func (environment VcpkgEnvironment) OverlayPorts() []string {
+	return environment.pathList(os.Getenv("VCPKG_OVERLAY_PORTS"))
+}
+
+func (environment VcpkgEnvironment) OverlayTriplets() []string {
+	return environment.pathList(os.Getenv("VCPKG_OVERLAY_TRIPLETS"))
+}
+
+func (VcpkgEnvironment) knownVariableNames() []string {
+	return []string{
+		"VCPKG_ROOT", "VCPKG_DOWNLOADS", "VCPKG_DEFAULT_TRIPLET", "VCPKG_DEFAULT_HOST_TRIPLET",
+		"VCPKG_OVERLAY_PORTS", "VCPKG_OVERLAY_TRIPLETS", "VCPKG_BINARY_SOURCES",
+		"VCPKG_DEFAULT_BINARY_CACHE", "VCPKG_BINARY_CACHE_COMPRESSION_LEVEL", "VCPKG_NUGET_REPOSITORY",
+		"VCPKG_USE_NUGET_CACHE", "VCPKG_FEATURE_FLAGS", "VCPKG_KEEP_ENV_VARS", "VCPKG_MAX_CONCURRENCY",
+		"VCPKG_FORCE_SYSTEM_BINARIES", "VCPKG_FORCE_DOWNLOADED_BINARIES", "VCPKG_DISABLE_METRICS", "VCPKG_NO_CI",
+		"X_VCPKG_ASSET_SOURCES", "X_VCPKG_REGISTRIES_CACHE", "X_VCPKG_RECURSIVE_DATA",
+	}
+}
+
+func (environment VcpkgEnvironment) variableNames() []string {
+	names := environment.knownVariableNames()
 	if runtime.GOOS == "windows" {
 		names = append(names, "VCPKG_VISUAL_STUDIO_PATH")
 	}
@@ -565,128 +615,130 @@ func inspectVcpkgVariables() ([]VariableStatus, []string, []string) {
 		}
 	}
 	slices.Sort(names)
-	var statuses []VariableStatus
-	var warnings []string
-	var blockers []string
-	for _, name := range names {
-		value, set := os.LookupEnv(name)
-		status := VariableStatus{Name: name, Set: set, Ready: !set}
-		if !set {
-			statuses = append(statuses, status)
-			continue
-		}
-		status.Secret = isSecretEnvironmentName(name) || name == "VCPKG_BINARY_SOURCES" || name == "X_VCPKG_ASSET_SOURCES" || name == "VCPKG_NUGET_REPOSITORY" || name == "X_VCPKG_RECURSIVE_DATA"
-		switch name {
-		case "VCPKG_DEFAULT_TRIPLET", "VCPKG_DEFAULT_HOST_TRIPLET", "VCPKG_DOWNLOADS":
-			status.Ready = strings.TrimSpace(value) != ""
-			if !status.Ready {
-				status.Blocker = true
-				status.Summary = "set but empty"
-				blockers = append(blockers, name+" is set but empty")
-			} else {
-				status.SafeValue = value
-			}
-		case "VCPKG_DEFAULT_BINARY_CACHE", "X_VCPKG_REGISTRIES_CACHE", "VCPKG_VISUAL_STUDIO_PATH":
-			if value == "" {
-				status.Ready = true
-			} else if !filepath.IsAbs(value) || !isDir(value) {
-				status.Ready = false
-				status.Blocker = true
-				status.Summary = "must be an existing absolute folder"
-				blockers = append(blockers, name+" does not name an existing absolute folder")
-			} else {
-				status.Ready, _ = writableFolder(value)
-				if !status.Ready {
-					status.Blocker = true
-					status.Summary = "folder is not writable"
-					blockers = append(blockers, name+" is not writable")
-				}
-				status.SafeValue = value
-			}
-		case "VCPKG_MAX_CONCURRENCY":
-			n, err := strconv.Atoi(value)
-			status.Ready = err == nil && n > 0
-			if !status.Ready {
-				status.Blocker = true
-				status.Summary = "must be a positive integer"
-				blockers = append(blockers, name+" is not a positive integer")
-			} else {
-				status.SafeValue = value
-			}
-		case "VCPKG_BINARY_CACHE_COMPRESSION_LEVEL":
-			status.Ready = len(value) == 1 && value[0] >= '0' && value[0] <= '9'
-			if !status.Ready {
-				status.Blocker = true
-				status.Summary = "must be exactly one digit from 0 to 9"
-				blockers = append(blockers, name+" is invalid")
-			} else {
-				status.SafeValue = value
-			}
-		case "VCPKG_FEATURE_FLAGS":
-			status.Ready = true
-			status.SafeValue = value
-			if strings.Contains(value, "dependencygraph") {
-				warnings = append(warnings, "vcpkg dependencygraph is disabled by the harness; the team never performs remote dependency-graph writes")
-				status.Warning = true
-			}
-			if strings.Contains(value, "binarycaching") || strings.Contains(value, "registries") || strings.Contains(value, "versions") || strings.Contains(value, "manifests") {
-				warnings = append(warnings, "legacy VCPKG_FEATURE_FLAGS values are no-ops; those features are enabled by default")
-				status.Warning = true
-			}
-		default:
-			status.Ready = true
-			if !status.Secret {
-				status.SafeValue = value
-			}
-			if name == "VCPKG_BINARY_SOURCES" && strings.Contains(value, "x-gha") {
-				status.Warning = true
-				warnings = append(warnings, "VCPKG_BINARY_SOURCES contains removed provider x-gha")
-			}
-			if name == "VCPKG_KEEP_ENV_VARS" && value != "" {
-				status.Warning = true
-				warnings = append(warnings, "VCPKG_KEEP_ENV_VARS adds untracked build inputs")
-			}
-		}
-		statuses = append(statuses, status)
-	}
-	return statuses, uniqueStrings(warnings), uniqueStrings(blockers)
+	return names
 }
-func writableFolder(root string) (bool, string) {
+
+func (environment *VcpkgEnvironment) inspect(name string) {
+	value, set := os.LookupEnv(name)
+	status := VariableStatus{Name: name, Set: set, Ready: !set}
+	if set {
+		status.Secret = environment.isSecretName(name) || name == "VCPKG_BINARY_SOURCES" || name == "X_VCPKG_ASSET_SOURCES" || name == "VCPKG_NUGET_REPOSITORY" || name == "X_VCPKG_RECURSIVE_DATA"
+		environment.inspectValue(&status, value)
+	}
+	environment.variables = append(environment.variables, status)
+}
+
+func (environment *VcpkgEnvironment) inspectValue(status *VariableStatus, value string) {
+	switch status.Name {
+	case "VCPKG_DEFAULT_TRIPLET", "VCPKG_DEFAULT_HOST_TRIPLET", "VCPKG_DOWNLOADS":
+		environment.inspectRequired(status, value)
+	case "VCPKG_DEFAULT_BINARY_CACHE", "X_VCPKG_REGISTRIES_CACHE", "VCPKG_VISUAL_STUDIO_PATH":
+		environment.inspectFolder(status, value)
+	case "VCPKG_MAX_CONCURRENCY":
+		environment.inspectPositiveInteger(status, value)
+	case "VCPKG_BINARY_CACHE_COMPRESSION_LEVEL":
+		environment.inspectCompressionLevel(status, value)
+	case "VCPKG_FEATURE_FLAGS":
+		environment.inspectFeatureFlags(status, value)
+	default:
+		environment.inspectOrdinary(status, value)
+	}
+}
+
+func (environment *VcpkgEnvironment) inspectRequired(status *VariableStatus, value string) {
+	if strings.TrimSpace(value) == "" {
+		environment.block(status, "set but empty", status.Name+" is set but empty")
+		return
+	}
+	status.Ready = true
+	status.SafeValue = value
+}
+
+func (environment *VcpkgEnvironment) inspectFolder(status *VariableStatus, value string) {
+	if value == "" {
+		status.Ready = true
+		return
+	}
+	if !filepath.IsAbs(value) || !isDir(value) {
+		environment.block(status, "must be an existing absolute folder", status.Name+" does not name an existing absolute folder")
+		return
+	}
+	status.Ready = environment.canWriteFolder(value)
+	status.SafeValue = value
+	if !status.Ready {
+		environment.block(status, "folder is not writable", status.Name+" is not writable")
+	}
+}
+
+func (environment *VcpkgEnvironment) inspectPositiveInteger(status *VariableStatus, value string) {
+	number, err := strconv.Atoi(value)
+	if err != nil || number <= 0 {
+		environment.block(status, "must be a positive integer", status.Name+" is not a positive integer")
+		return
+	}
+	status.Ready = true
+	status.SafeValue = value
+}
+
+func (environment *VcpkgEnvironment) inspectCompressionLevel(status *VariableStatus, value string) {
+	if len(value) != 1 || value[0] < '0' || value[0] > '9' {
+		environment.block(status, "must be exactly one digit from 0 to 9", status.Name+" is invalid")
+		return
+	}
+	status.Ready = true
+	status.SafeValue = value
+}
+
+func (environment *VcpkgEnvironment) inspectFeatureFlags(status *VariableStatus, value string) {
+	status.Ready = true
+	status.SafeValue = value
+	if strings.Contains(value, "dependencygraph") {
+		environment.warn(status, "vcpkg dependencygraph is disabled by the harness; the team never performs remote dependency-graph writes")
+	}
+	if strings.Contains(value, "binarycaching") || strings.Contains(value, "registries") || strings.Contains(value, "versions") || strings.Contains(value, "manifests") {
+		environment.warn(status, "legacy VCPKG_FEATURE_FLAGS values are no-ops; those features are enabled by default")
+	}
+}
+
+func (environment *VcpkgEnvironment) inspectOrdinary(status *VariableStatus, value string) {
+	status.Ready = true
+	if !status.Secret {
+		status.SafeValue = value
+	}
+	if status.Name == "VCPKG_BINARY_SOURCES" && strings.Contains(value, "x-gha") {
+		environment.warn(status, "VCPKG_BINARY_SOURCES contains removed provider x-gha")
+	}
+	if status.Name == "VCPKG_KEEP_ENV_VARS" && value != "" {
+		environment.warn(status, "VCPKG_KEEP_ENV_VARS adds untracked build inputs")
+	}
+}
+
+func (environment *VcpkgEnvironment) block(status *VariableStatus, summary, message string) {
+	status.Ready = false
+	status.Blocker = true
+	status.Summary = summary
+	environment.blockers = append(environment.blockers, message)
+}
+
+func (environment *VcpkgEnvironment) warn(status *VariableStatus, message string) {
+	status.Warning = true
+	environment.warnings = append(environment.warnings, message)
+}
+func (VcpkgEnvironment) canWriteFolder(root string) bool {
 	if !isDir(root) {
-		return false, ""
+		return false
 	}
 	file, err := os.CreateTemp(root, ".vcpkg-agents-access-*")
 	if err != nil {
-		return false, ""
+		return false
 	}
 	name := file.Name()
 	_ = file.Close()
 	_ = os.Remove(name)
-	return true, name
+	return true
 }
-func collectSecretValues() []string {
-	names := []string{"VCPKG_BINARY_SOURCES", "X_VCPKG_ASSET_SOURCES", "X_VCPKG_RECURSIVE_DATA", "VCPKG_NUGET_REPOSITORY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "GITHUB_TOKEN", "GH_TOKEN"}
-	seen := make(map[string]struct{})
-	var values []string
-	for _, pair := range os.Environ() {
-		parts := strings.SplitN(pair, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		name, value := parts[0], parts[1]
-		if slices.Contains(names, name) || isSecretEnvironmentName(name) {
-			if value == "" {
-				continue
-			}
-			if _, ok := seen[value]; !ok {
-				seen[value] = struct{}{}
-				values = append(values, value)
-			}
-		}
-	}
-	return values
-}
-func isSecretEnvironmentName(name string) bool {
+
+func (VcpkgEnvironment) isSecretName(name string) bool {
 	upper := strings.ToUpper(name)
 	for _, word := range []string{"TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "ACCESS_KEY", "PRIVATE_KEY"} {
 		if strings.Contains(upper, word) {
@@ -695,34 +747,17 @@ func isSecretEnvironmentName(name string) bool {
 	}
 	return false
 }
-func scrubbedVcpkgEnvironment(environment []string, extra []string) []string {
-	keepExact := map[string]bool{"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "COMSPEC": true, "WINDIR": true, "PROGRAMDATA": true, "SYSTEMDRIVE": true, "HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "TEMP": true, "TMP": true, "TMPDIR": true, "APPDATA": true, "LOCALAPPDATA": true, "XDG_CACHE_HOME": true, "XDG_CONFIG_HOME": true, "LANG": true, "LC_ALL": true, "CC": true, "CXX": true, "SDKROOT": true, "MACOSX_DEPLOYMENT_TARGET": true, "JAVA_HOME": true, "ANDROID_HOME": true, "ANDROID_NDK_HOME": true, "ANDROID_NDK": true, "ANDROID_NDK_ROOT": true, "NDK_ROOT": true, "VULKAN_SDK": true, "ONEAPI_ROOT": true, "CUDA_TOOLKIT_ROOT_DIR": true, "GIT_SSH": true, "GIT_ASKPASS": true, "SSH_AUTH_SOCK": true, "HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true, "http_proxy": true, "https_proxy": true, "all_proxy": true, "no_proxy": true, "CURL_CA_BUNDLE": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "PKG_CONFIG_PATH": true, "CMAKE_PREFIX_PATH": true, "CMAKE_TOOLCHAIN_FILE": true}
-	vcpkgNames := map[string]bool{"VCPKG_ROOT": true, "VCPKG_DOWNLOADS": true, "VCPKG_DEFAULT_TRIPLET": true, "VCPKG_DEFAULT_HOST_TRIPLET": true, "VCPKG_OVERLAY_PORTS": true, "VCPKG_OVERLAY_TRIPLETS": true, "VCPKG_BINARY_SOURCES": true, "VCPKG_DEFAULT_BINARY_CACHE": true, "VCPKG_BINARY_CACHE_COMPRESSION_LEVEL": true, "VCPKG_NUGET_REPOSITORY": true, "VCPKG_USE_NUGET_CACHE": true, "VCPKG_FEATURE_FLAGS": true, "VCPKG_KEEP_ENV_VARS": true, "VCPKG_MAX_CONCURRENCY": true, "VCPKG_FORCE_SYSTEM_BINARIES": true, "VCPKG_FORCE_DOWNLOADED_BINARIES": true, "VCPKG_DISABLE_METRICS": true, "VCPKG_NO_CI": true, "VCPKG_VISUAL_STUDIO_PATH": true, "X_VCPKG_ASSET_SOURCES": true, "X_VCPKG_REGISTRIES_CACHE": true, "X_VCPKG_RECURSIVE_DATA": true, "X_VCPKG_NUGET_ID_PREFIX": true, "VCPKG_ENV_PASSTHROUGH": true, "VCPKG_ENV_PASSTHROUGH_UNTRACKED": true}
-	keepFromTriplet := make(map[string]bool)
-	for _, name := range splitPathList(os.Getenv("VCPKG_KEEP_ENV_VARS")) {
-		keepFromTriplet[name] = true
-	}
+
+func (environment VcpkgEnvironment) Scrub(values []string, extra []string) []string {
+	systemNames := environment.systemVariableNames()
+	vcpkgNames := environment.vcpkgVariableNames()
+	passthroughNames := environment.passthroughNames()
 	result := append([]string(nil), extra...)
-	seen := make(map[string]struct{})
-	for _, pair := range result {
-		name := strings.SplitN(pair, "=", 2)[0]
-		seen[name] = struct{}{}
-	}
-	for _, pair := range environment {
-		parts := strings.SplitN(pair, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		name, upper := parts[0], strings.ToUpper(parts[0])
-		if strings.HasPrefix(upper, "GITHUB_") || upper == "GH_TOKEN" {
-			continue
-		}
-		keep := keepExact[name] || (runtime.GOOS == "windows" && keepExact[upper]) || vcpkgNames[upper] || keepFromTriplet[name] || strings.HasPrefix(upper, "PROGRAMFILES") || strings.HasPrefix(upper, "COMMONPROGRAMFILES") || strings.HasPrefix(upper, "CUDA_PATH")
+	seen := environment.environmentNames(result)
+	for _, pair := range values {
+		pair, name, keep := environment.scrubPair(pair, systemNames, vcpkgNames, passthroughNames)
 		if !keep {
 			continue
-		}
-		if upper == "VCPKG_FEATURE_FLAGS" {
-			pair = name + "=" + withoutDependencyGraph(parts[1])
 		}
 		if _, ok := seen[name]; ok {
 			continue
@@ -732,7 +767,62 @@ func scrubbedVcpkgEnvironment(environment []string, extra []string) []string {
 	}
 	return result
 }
-func withoutDependencyGraph(value string) string {
+
+func (VcpkgEnvironment) systemVariableNames() map[string]bool {
+	return map[string]bool{"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "COMSPEC": true, "WINDIR": true, "PROGRAMDATA": true, "SYSTEMDRIVE": true, "HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "TEMP": true, "TMP": true, "TMPDIR": true, "APPDATA": true, "LOCALAPPDATA": true, "XDG_CACHE_HOME": true, "XDG_CONFIG_HOME": true, "LANG": true, "LC_ALL": true, "CC": true, "CXX": true, "SDKROOT": true, "MACOSX_DEPLOYMENT_TARGET": true, "JAVA_HOME": true, "ANDROID_HOME": true, "ANDROID_NDK_HOME": true, "ANDROID_NDK": true, "ANDROID_NDK_ROOT": true, "NDK_ROOT": true, "VULKAN_SDK": true, "ONEAPI_ROOT": true, "CUDA_TOOLKIT_ROOT_DIR": true, "GIT_SSH": true, "GIT_ASKPASS": true, "SSH_AUTH_SOCK": true, "HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true, "http_proxy": true, "https_proxy": true, "all_proxy": true, "no_proxy": true, "CURL_CA_BUNDLE": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "PKG_CONFIG_PATH": true, "CMAKE_PREFIX_PATH": true, "CMAKE_TOOLCHAIN_FILE": true}
+}
+
+func (environment VcpkgEnvironment) vcpkgVariableNames() map[string]bool {
+	names := append(environment.knownVariableNames(), "VCPKG_VISUAL_STUDIO_PATH", "X_VCPKG_NUGET_ID_PREFIX", "VCPKG_ENV_PASSTHROUGH", "VCPKG_ENV_PASSTHROUGH_UNTRACKED")
+	result := make(map[string]bool, len(names))
+	for _, name := range names {
+		result[name] = true
+	}
+	return result
+}
+
+func (environment VcpkgEnvironment) passthroughNames() map[string]bool {
+	result := make(map[string]bool)
+	for _, name := range environment.pathList(os.Getenv("VCPKG_KEEP_ENV_VARS")) {
+		result[name] = true
+	}
+	return result
+}
+
+func (VcpkgEnvironment) environmentNames(values []string) map[string]struct{} {
+	result := make(map[string]struct{}, len(values))
+	for _, pair := range values {
+		result[strings.SplitN(pair, "=", 2)[0]] = struct{}{}
+	}
+	return result
+}
+
+func (environment VcpkgEnvironment) scrubPair(pair string, systemNames, vcpkgNames, passthroughNames map[string]bool) (string, string, bool) {
+	parts := strings.SplitN(pair, "=", 2)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	name, upper := parts[0], strings.ToUpper(parts[0])
+	if strings.HasPrefix(upper, "GITHUB_") || upper == "GH_TOKEN" {
+		return "", "", false
+	}
+	if !environment.keeps(name, upper, systemNames, vcpkgNames, passthroughNames) {
+		return "", "", false
+	}
+	if upper == "VCPKG_FEATURE_FLAGS" {
+		pair = name + "=" + environment.withoutDependencyGraph(parts[1])
+	}
+	return pair, name, true
+}
+
+func (VcpkgEnvironment) keeps(name, upper string, systemNames, vcpkgNames, passthroughNames map[string]bool) bool {
+	if systemNames[name] || runtime.GOOS == "windows" && systemNames[upper] || vcpkgNames[upper] || passthroughNames[name] {
+		return true
+	}
+	return strings.HasPrefix(upper, "PROGRAMFILES") || strings.HasPrefix(upper, "COMMONPROGRAMFILES") || strings.HasPrefix(upper, "CUDA_PATH")
+}
+
+func (VcpkgEnvironment) withoutDependencyGraph(value string) string {
 	var result []string
 	disabled := false
 	for _, flag := range strings.Split(value, ",") {
@@ -762,13 +852,7 @@ func redactSecretMatch(match string) string {
 	return "***SECRET***"
 }
 
-func redactText(text string, known []string) string {
-	for _, secret := range known {
-		if len(secret) < 6 {
-			continue
-		}
-		text = strings.ReplaceAll(text, secret, "***SECRET***")
-	}
+func redactText(text string) string {
 	for _, pattern := range secretPatterns {
 		text = pattern.ReplaceAllStringFunc(text, redactSecretMatch)
 	}
@@ -918,20 +1002,20 @@ func safeURL(raw string) string {
 	}
 	return parsed.Scheme + "://" + parsed.Host
 }
-func redactValue(value any, secrets []string) any {
+func redactValue(value any) any {
 	switch value := value.(type) {
 	case string:
-		return redactText(value, secrets)
+		return redactText(value)
 	case []any:
 		copyValue := make([]any, len(value))
 		for index, item := range value {
-			copyValue[index] = redactValue(item, secrets)
+			copyValue[index] = redactValue(item)
 		}
 		return copyValue
 	case map[string]any:
 		copyValue := make(map[string]any, len(value))
 		for key, item := range value {
-			copyValue[key] = redactValue(item, secrets)
+			copyValue[key] = redactValue(item)
 		}
 		return copyValue
 	default:
@@ -939,7 +1023,7 @@ func redactValue(value any, secrets []string) any {
 		if err != nil {
 			return value
 		}
-		text := redactText(string(data), secrets)
+		text := redactText(string(data))
 		if text == string(data) {
 			return value
 		}
@@ -950,20 +1034,6 @@ func reflectEqual(left, right any) bool {
 	leftBytes, leftErr := json.Marshal(left)
 	rightBytes, rightErr := json.Marshal(right)
 	return leftErr == nil && rightErr == nil && bytes.Equal(leftBytes, rightBytes)
-}
-func withoutEnvironmentNames(environment []string, names ...string) []string {
-	denied := make(map[string]bool, len(names))
-	for _, name := range names {
-		denied[strings.ToUpper(name)] = true
-	}
-	result := make([]string, 0, len(environment))
-	for _, pair := range environment {
-		name := strings.ToUpper(strings.SplitN(pair, "=", 2)[0])
-		if !denied[name] {
-			result = append(result, pair)
-		}
-	}
-	return result
 }
 
 var ghReadPrefixes = [][]string{{"api", "--method", "GET"}, {"api", "-X", "GET"}, {"api"}, {"search", "issues"}, {"search", "prs"}, {"search", "code"}, {"issue", "view"}, {"pr", "view"}, {"pr", "diff"}, {"release", "list"}, {"release", "view"}, {"auth", "status"}}
@@ -1018,7 +1088,6 @@ func isReadOnlyGH(args []string) bool {
 type safeLogWriter struct {
 	mu      sync.Mutex
 	file    *os.File
-	secrets []string
 	pending strings.Builder
 }
 
@@ -1034,7 +1103,7 @@ func (w *safeLogWriter) Write(data []byte) (int, error) {
 			break
 		}
 		line := value[:index+1]
-		if _, err := io.WriteString(w.file, redactText(line, w.secrets)); err != nil {
+		if _, err := io.WriteString(w.file, redactText(line)); err != nil {
 			return 0, err
 		}
 		value = value[index+1:]
@@ -1047,7 +1116,7 @@ func (w *safeLogWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.pending.Len() > 0 {
-		_, _ = io.WriteString(w.file, redactText(w.pending.String(), w.secrets))
+		_, _ = io.WriteString(w.file, redactText(w.pending.String()))
 		w.pending.Reset()
 	}
 	return w.file.Close()
@@ -2033,11 +2102,11 @@ func executeCommand(config *RuntimeConfig, params commandParams, ctx context.Con
 	if err != nil {
 		return commandResult{}, err
 	}
-	writer := &safeLogWriter{file: file, secrets: config.SecretValues}
+	writer := &safeLogWriter{file: file}
 	defer writer.Close()
 	command := exec.CommandContext(ctx, config.Tools[params.Tool], args...)
 	command.Dir = directory
-	command.Env = config.VcpkgEnv
+	command.Env = config.VcpkgEnv.CommandEnvironment()
 	if params.Tool == "gh" {
 		command.Env = os.Environ()
 	}
@@ -2265,7 +2334,7 @@ func (params commandParams) validateGit(config *RuntimeConfig, directory string)
 }
 
 func (config *RuntimeConfig) redactToolResult(input copilot.PostToolUseHookInput, _ copilot.HookInvocation) (*copilot.PostToolUseHookOutput, error) {
-	redacted := redactValue(input.ToolResult, config.SecretValues)
+	redacted := redactValue(input.ToolResult)
 	if reflectEqual(input.ToolResult, redacted) {
 		return nil, nil
 	}
@@ -2278,7 +2347,19 @@ func sessionOptions(config *RuntimeConfig, options Options, definitions []copilo
 		available = append(available, agent.Tools...)
 	}
 	facts, _ := json.Marshal(map[string]any{"scenario": config.Scenario, "workspace": config.Workspace, "manifestRoot": config.ManifestRoot, "roots": config.Roots, "overlayPorts": config.OverlayPorts, "overlayTriplets": config.OverlayTriplets, "tools": config.Tools, "variables": config.Variables, "warnings": config.Warnings, "blockers": config.Blockers, "writePermissions": config.WriteScopes, "logDirectory": config.LogDirectory, "coauthorTrailer": coauthorTrailer, "maxPortCycles": options.MaxPortCycles, "maxTripletEdits": options.MaxTripletEdits, "userRequest": options.Prompt})
-	return &copilot.CreateSessionOptions{ClientName: "vcpkg-agents", Model: options.Model, WorkingDirectory: config.Workspace, EnableConfigDiscovery: copilot.Bool(false), Filesystem: copilot.CreateSessionFilesystemOptions{TrustWorkingDirectory: copilot.WorkingDirectoryTrustSession, AdditionalDirectories: configReadRoots(config)}, Instructions: copilot.CreateSessionInstructionOptions{OnDemandDiscovery: copilot.Bool(false), SkipCustomInstructions: copilot.Bool(true)}, Hooks: copilot.SessionHookOptions{EnableRepositoryHooks: copilot.Bool(false), Handlers: &copilot.SessionHooks{OnPostToolUse: config.redactToolResult}}, Git: copilot.SessionGitOptions{EnableHostGitOperations: copilot.Bool(false), CoauthorEnabled: copilot.Bool(false)}, Skills: copilot.SessionSkillOptions{Enabled: copilot.Bool(false), IncludedBuiltinSkills: []string{}}, Agents: copilot.SessionAgentOptions{Definitions: definitions, Selected: "planner", LocalDiscoveryOnly: copilot.Bool(true), IncludedBuiltinAgents: []string{}}, Tools: copilot.SessionToolOptions{Definitions: []copilot.Tool{executeTool}, AvailableTools: uniqueStrings(available)}, Permissions: copilot.SessionPermissionOptions{Mode: rpc.PermissionModeAssisted}, MCP: copilot.SessionMCPOptions{Servers: map[string]copilot.MCPServerConfig{microsoftLearnMCPName: copilot.MCPHTTPServerConfig{URL: "https://learn.microsoft.com/api/mcp", Tools: []string{"microsoft_docs_search", "microsoft_docs_fetch"}}}}, SystemMessage: &copilot.SystemMessageConfig{Mode: "append", Content: sharedInstructions + "\nInitialized facts:\n" + redactText(string(facts), config.SecretValues)}}
+	return &copilot.CreateSessionOptions{ClientName: "vcpkg-agents", Model: options.Model, WorkingDirectory: config.Workspace, EnableConfigDiscovery: copilot.Bool(false), Filesystem: copilot.CreateSessionFilesystemOptions{TrustWorkingDirectory: copilot.WorkingDirectoryTrustSession, AdditionalDirectories: configReadRoots(config)}, Instructions: copilot.CreateSessionInstructionOptions{OnDemandDiscovery: copilot.Bool(false), SkipCustomInstructions: copilot.Bool(true)}, Hooks: copilot.SessionHookOptions{EnableRepositoryHooks: copilot.Bool(false), Handlers: &copilot.SessionHooks{OnPostToolUse: config.redactToolResult}}, Git: copilot.SessionGitOptions{EnableHostGitOperations: copilot.Bool(false), CoauthorEnabled: copilot.Bool(false)}, Skills: copilot.SessionSkillOptions{Enabled: copilot.Bool(false), IncludedBuiltinSkills: []string{}}, Agents: copilot.SessionAgentOptions{Definitions: definitions, Selected: "planner", LocalDiscoveryOnly: copilot.Bool(true), IncludedBuiltinAgents: []string{}}, Tools: copilot.SessionToolOptions{Definitions: []copilot.Tool{executeTool}, AvailableTools: uniqueStrings(available)}, Permissions: copilot.SessionPermissionOptions{Mode: rpc.PermissionModeAssisted}, MCP: copilot.SessionMCPOptions{Servers: map[string]copilot.MCPServerConfig{microsoftLearnMCPName: copilot.MCPHTTPServerConfig{URL: "https://learn.microsoft.com/api/mcp", Tools: []string{"microsoft_docs_search", "microsoft_docs_fetch"}}}}, SystemMessage: &copilot.SystemMessageConfig{Mode: "append", Content: sharedInstructions + "\nInitialized facts:\n" + redactText(string(facts))}}
+}
+
+func reportCopilotUsageMetrics(session *copilot.Session) {
+	usage, err := session.RPC.Usage.GetMetrics(context.Background())
+	if err != nil {
+		return
+	}
+	credits := 0.0
+	if usage.TotalNanoAiu != nil {
+		credits = *usage.TotalNanoAiu / 1e9
+	}
+	slog.Info("usage", "session", session.SessionID, "ai_credits", credits)
 }
 
 func main() {
@@ -2372,13 +2453,7 @@ func runVcpkgAgentTeam() int {
 			err = errors.Join(err, encodeErr)
 		}
 	}
-	if usage, usageErr := session.RPC.Usage.GetMetrics(context.Background()); usageErr == nil {
-		credits := 0.0
-		if usage.TotalNanoAiu != nil {
-			credits = *usage.TotalNanoAiu / 1e9
-		}
-		slog.Info("usage", "session", session.SessionID, "ai_credits", credits)
-	}
+	reportCopilotUsageMetrics(session)
 	if err == nil && report.Status == "finished" {
 		return 0
 	}

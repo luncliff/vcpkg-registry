@@ -128,13 +128,14 @@ func TestLoadRuntimeConfigDetectsRegistryAndManifest(t *testing.T) {
 		})
 	})
 }
-func TestEnvironmentDetectorVariableBlockersAndScrubbing(t *testing.T) {
+func TestVcpkgEnvironmentInspectionAndScrubbing(t *testing.T) {
 	t.Setenv("VCPKG_DEFAULT_TRIPLET", "")
 	t.Setenv("VCPKG_BINARY_SOURCES", "clear;files,/secret?sig=secret-value,rw")
 	t.Setenv("GITHUB_TOKEN", "github-token-value")
 	t.Setenv("VCPKG_FEATURE_FLAGS", "dependencygraph,registries")
 	t.Setenv("VCPKG_KEEP_ENV_VARS", "GITHUB_TOKEN")
-	variables, _, blockers := inspectVcpkgVariables()
+	vcpkgEnvironment := NewVcpkgEnvironment(os.Environ())
+	variables, _, blockers := vcpkgEnvironment.Inspect()
 	foundEmpty, foundSecretStructure := false, false
 	for _, variable := range variables {
 		switch variable.Name {
@@ -150,7 +151,7 @@ func TestEnvironmentDetectorVariableBlockersAndScrubbing(t *testing.T) {
 	if len(blockers) == 0 {
 		t.Fatal("empty VCPKG_DEFAULT_TRIPLET did not block")
 	}
-	env := scrubbedVcpkgEnvironment(os.Environ(), nil)
+	env := vcpkgEnvironment.CommandEnvironment()
 	joined := strings.Join(env, "\n")
 	for _, pair := range env {
 		if strings.HasPrefix(pair, "GITHUB_TOKEN=") || strings.HasPrefix(pair, "GH_TOKEN=") {
@@ -163,17 +164,17 @@ func TestEnvironmentDetectorVariableBlockersAndScrubbing(t *testing.T) {
 	if !strings.Contains(joined, "VCPKG_FEATURE_FLAGS=-dependencygraph,registries") && !strings.Contains(joined, "VCPKG_FEATURE_FLAGS=registries,-dependencygraph") {
 		t.Fatalf("dependencygraph was not disabled: %s", joined)
 	}
-	redacted := redactText("on expression: files,/secret?sig=secret-value", collectSecretValues())
+	redacted := redactText("on expression: files,/secret?sig=secret-value")
 	if strings.Contains(redacted, "secret-value") {
 		t.Fatal("known secret remained after redaction")
 	}
 }
-func TestScrubbedVcpkgEnvironmentKeepsWindowsSystemVariables(t *testing.T) {
+func TestVcpkgEnvironmentKeepsWindowsSystemVariables(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows environment names are case-insensitive")
 	}
 	want := []string{`Path=C:\tools`, `SystemRoot=C:\Windows`, `ComSpec=C:\Windows\System32\cmd.exe`, `ProgramData=C:\ProgramData`, `SystemDrive=C:`}
-	if got := scrubbedVcpkgEnvironment(append(slices.Clone(want), "Gh_Token=discard"), nil); !slices.Equal(got, want) {
+	if got := (VcpkgEnvironment{}).Scrub(append(slices.Clone(want), "Gh_Token=discard"), nil); !slices.Equal(got, want) {
 		t.Fatalf("scrubbed environment = %v, want %v", got, want)
 	}
 }
@@ -240,7 +241,7 @@ func newTestRuntimeConfig(t *testing.T, scenario string) *RuntimeConfig {
 		triplet = "x64-osx"
 	}
 	writeScopes := defaultWriteScopes(scenario)
-	return &RuntimeConfig{WorkingDirectory: workspace, Workspace: workspace, Scenario: scenario, Tools: tools, Roots: roots, OverlayPorts: []string{filepath.Join(workspace, "ports")}, OverlayTriplets: []string{filepath.Join(workspace, "triplets")}, HostTriplet: triplet, VcpkgEnv: scrubbedVcpkgEnvironment(os.Environ(), nil), LogDirectory: logs, WriteScopes: writeScopes, SecretValues: collectSecretValues()}
+	return &RuntimeConfig{WorkingDirectory: workspace, Workspace: workspace, Scenario: scenario, Tools: tools, Roots: roots, OverlayPorts: []string{filepath.Join(workspace, "ports")}, OverlayTriplets: []string{filepath.Join(workspace, "triplets")}, HostTriplet: triplet, VcpkgEnv: NewVcpkgEnvironment(os.Environ()), LogDirectory: logs, WriteScopes: writeScopes}
 }
 func createPortFixture(t *testing.T, portsRoot, name string) string {
 	t.Helper()
@@ -351,7 +352,7 @@ func testConfig(t *testing.T) *RuntimeConfig {
 			tools[name] = path
 		}
 	}
-	config := &RuntimeConfig{Workspace: root, WorkingDirectory: root, Scenario: "registry", Tools: tools, Roots: VcpkgRoots{Vcpkg: os.Getenv("VCPKG_ROOT"), Buildtrees: filepath.Join(root, "b"), Installed: filepath.Join(root, "i"), Packages: filepath.Join(root, "p")}, LogDirectory: filepath.Join(root, "logs"), OverlayPorts: []string{filepath.Join(root, "ports")}, OverlayTriplets: []string{filepath.Join(root, "triplets")}, WriteScopes: defaultWriteScopes("registry"), VcpkgEnv: scrubbedVcpkgEnvironment(os.Environ(), nil)}
+	config := &RuntimeConfig{Workspace: root, WorkingDirectory: root, Scenario: "registry", Tools: tools, Roots: VcpkgRoots{Vcpkg: os.Getenv("VCPKG_ROOT"), Buildtrees: filepath.Join(root, "b"), Installed: filepath.Join(root, "i"), Packages: filepath.Join(root, "p")}, LogDirectory: filepath.Join(root, "logs"), OverlayPorts: []string{filepath.Join(root, "ports")}, OverlayTriplets: []string{filepath.Join(root, "triplets")}, WriteScopes: defaultWriteScopes("registry"), VcpkgEnv: NewVcpkgEnvironment(os.Environ())}
 	for _, directory := range []string{config.LogDirectory, config.Roots.Buildtrees, config.Roots.Installed, config.Roots.Packages, config.OverlayPorts[0], config.OverlayTriplets[0]} {
 		if err := os.MkdirAll(directory, 0755); err != nil {
 			t.Fatal(err)
@@ -573,7 +574,7 @@ func TestVcpkgOutputPreserved(t *testing.T) {
 	args := append([]string{"version"}, config.vcpkgArgs("", false)...)
 	command := exec.Command(config.Tools["vcpkg"], args...)
 	command.Dir = config.Workspace
-	command.Env = config.VcpkgEnv
+	command.Env = config.VcpkgEnv.CommandEnvironment()
 	want, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("vcpkg reference: %v\n%s", err, want)
@@ -595,7 +596,7 @@ func TestCommandLogKeepsDiagnosticsAndRedactsSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer := &safeLogWriter{file: file, secrets: []string{"sensitive-value"}}
+	writer := &safeLogWriter{file: file}
 	text := "warning: original\r\nerror: original\nerror: original\ncredential=sensitive-value\n"
 	if _, err := io.WriteString(writer, text); err != nil {
 		t.Fatal(err)
@@ -637,6 +638,7 @@ func TestProductionSourcePolicies(t *testing.T) {
 		"context.WithTimeout(", "context.WithTimeoutCause(", "context.WithDeadline(", "context.WithDeadlineCause(", ".SendAndWait(",
 		"chan copilot.ToolInvocation", "(copilot.ToolInvocation, error)", "defer os.Exit", "type agentResult", "type responseWaiter", "type handoffTool", "type commandTool", "type crlfPortScanner",
 		"func send[", "waitForResponse(", "sendStructuredResponse(", "func run(", "Options Options", "EnableSandbox", "activeAgent", "activeMessage", "turns :=", "currentTurn(", "atomic.Pointer[Handoff]", "authorizeRequest", "session.SetTools(", "Agent.GetCurrent(", "Scratch", "createRuntimeDirectories", "config.Cleanup()",
+		"type VcpkgVariableInspector struct", "func inspectVcpkgVariables(", "func scrubbedVcpkgEnvironment(", "func collectSecretValues(", "func isSecretEnvironmentName(", "func withoutDependencyGraph(", "func withoutEnvironmentNames(", "SecretValues",
 	} {
 		if bytes.Contains(data, []byte(forbidden)) {
 			t.Errorf("production source contains %q", forbidden)
@@ -650,6 +652,7 @@ func TestProductionSourcePolicies(t *testing.T) {
 	}
 	for _, required := range []string{
 		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()", "var executeTool = copilot.DefineTool", "handleExecuteTool)",
+		"type VcpkgEnvironment struct", "func NewVcpkgEnvironment(", "func (environment VcpkgEnvironment) CommandEnvironment(", "func (environment *VcpkgEnvironment) Inspect(", "func (environment VcpkgEnvironment) Scrub(", "func reportCopilotUsageMetrics(", "reportCopilotUsageMetrics(session)",
 	} {
 		if !bytes.Contains(data, []byte(required)) {
 			t.Errorf("production source lacks %q", required)
