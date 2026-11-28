@@ -68,16 +68,16 @@ There are fourteen inter-role edges, plus the initial user request and final use
 
 Workspace resolution starts at `os.Getwd()` and promotes that directory to its Git top level when available. The spawned Copilot runtime and SDK session both receive this resolved workspace. A separately compiled executable therefore operates on the caller's current codebase, independently of the executable file's location.
 
-**`main`:** exit with the status returned by `run`. **`run`:** create the SDK client and the one session; create the named channels; register the command tool; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; report usage; release resources; return the runtime status after cleanup.
+**`main`:** call `os.Exit(runVcpkgAgentTeam())`. **`runVcpkgAgentTeam`:** acquire the runtime configuration, context, SDK client, and session in sequence; register each acquired resource's cleanup immediately with `defer`; create the named channels; register the command tool; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; report usage; and return the process status. Returning from this named team lifecycle runs cleanup before `main` exits the process.
 
-`Run` receives its explicit directional communication channels, the error channel, and the shared `WaitGroup`. The role types retain no mutable state, and no aggregate orchestration object is passed to every role.
+`Run` receives its explicit directional communication channels, the error channel, and the shared `WaitGroup`. Each role retains construction-time `name`, `description`, `prompt`, and `tools` metadata; execution state remains in messages, method locals, and explicit channels.
 
 ### 2.2 Channel Lifetime
 
-- `main` creates all inter-role channels before launching goroutines. They are initialized and remain open throughout execution.
+- `runVcpkgAgentTeam` creates all inter-role channels before launching goroutines. They are initialized and remain open throughout execution.
 - Inter-role channels are unbuffered. A role completes its work and compaction before transferring the baton. The next role receives a ready message; the sender resumes waiting.
 - The SDK structured response remains local to the active role until compaction completes. Inter-role channels carry only `Handoff` values.
-- Each `Run` defers `wait.Done()`. `main` calls `wait.Add(7)` before launching roles.
+- Each `Run` defers `wait.Done()`. `runVcpkgAgentTeam` calls `wait.Add(7)` before launching roles.
 - Cancellation is the shutdown signal. The order is `cancel()` -> `wait.Wait()` -> `close(errorsOut)` -> drain errors.
 - Normal execution does not close message channels. Receive loops therefore do not inspect `ok`, assign channels to `nil`, or poll combinations of non-nil inputs.
 - Initialization and tool construction establish a valid session baton. Tests use that actual contract rather than inventing nil-session messages to justify defensive branches in each handler.
@@ -86,7 +86,7 @@ The error channel has room for one terminal error per role. It stays open until 
 
 ### 2.3 Errors
 
-Public `Run` methods return no value. On a processing or forwarding failure, the role sends an error, annotated with the role name, through `chan<- error` and returns immediately. `main` receives and collects those errors. A model diagnosis or domain blocker travels to Planner on the appropriate work channel; it is distinct from a Go/SDK operational error.
+Public `Run` methods return no value. On a processing or forwarding failure, the role sends an error, annotated with the role name, through `chan<- error` and returns immediately. `runVcpkgAgentTeam` receives and collects those errors. A model diagnosis or domain blocker travels to Planner on the appropriate work channel; it is distinct from a Go/SDK operational error.
 
 Context cancellation ends idle receivers and blocked sends. Private processing methods return an allowed target name, the decoded domain value, and an error to their own `Run`; that internal return is separate from inter-role communication. Use `sync.WaitGroup` for goroutine completion.
 
@@ -120,7 +120,7 @@ type Handoff struct {
 
 The structured response records one allowed target and carries its typed payload. It stays local to the sender; the inter-role message remains domain data. No function or SDK invocation metadata is sent through a channel. No separate `turn` framework owns this sequence.
 
-`sendStructuredResponse` owns this SDK turn boundary. It applies the response schema, copies final root response/completion events from `Session.On`, calls `Session.Send`, and decodes exactly one route. This preserves caller-controlled lifetime because SDK v2.0.4 `SendAndWait` supplies a 60-second deadline to a deadline-free caller context (Research section 5.4).
+Each role's private `responseSchema` method defines its permitted routes. `receiveModelResponse` owns the SDK event/send lifecycle, and `decodeStructuredResponse` validates that the returned JSON selects exactly one route. The role-private processing method supplies its schema and decodes its typed payload. This preserves caller-controlled lifetime because SDK v2.0.4 `SendAndWait` supplies a 60-second deadline to a deadline-free caller context (Research section 5.4).
 
 ### 3.2 Serialization Boundary
 
@@ -151,7 +151,7 @@ Each `Run` should read as three operations: **receive -> role-specific processin
 
 ### 4.2 State and Dependencies
 
-The current role types are stateless. Session baton, domain work, and routing stay in method arguments, local structured results, and explicit channels.
+The current role types own construction-time `name`, `description`, `prompt`, and `tools` metadata. Session baton, domain work, and routing stay in method arguments, local structured results, and explicit channels. Constructors initialize the strings from function-local constants and the tool list from a local slice, forming the sole metadata initialization path. Each concise two-sentence description states the role's responsibility and handoff outcome; the prompt carries its detailed operating instructions.
 
 Use messages, local variables, and initialized facts before adding a field. Additional mutable fields require a concrete need that those existing mechanisms cannot represent and explicit review against the user's no-state-growth constraint. Renaming a God object, embedding it, or distributing references to it does not satisfy this rule.
 
@@ -162,7 +162,7 @@ One actor never reads or mutates another actor's state. In particular, Doctor se
 ### 4.3 Go Style
 
 - One implementation file, `package main`, standard Go formatting, descriptive identifiers, and context as an explicit dependency.
-- Keep the seven role prompts as named `const` values. Agent registration lists names, prompt constants, and tools; it does not contain a wall of inline prompt text.
+- Keep each role struct, constructor, registration method, `Run`, response schema, and private processing method adjacent. Each constructor initializes `name`, `description`, `prompt`, and `tools`; the global `agentDefinitions` value collects the seven completed definitions. `CustomAgentConfig.Description` receives the concise description, while `Prompt` receives the detailed instructions.
 - Use named methods for role behavior. SDK and standard-library callbacks may capture the minimal local values required by their callback APIs. Role aliases that only forward identical arguments are removed.
 - Use SDK types instead of new tool, session, permission, or hook interfaces. Ordinary small helpers for actual repeated work are acceptable; a new general-purpose execution layer is not.
 - Keep command examples short. The ordinary entry is `vcpkg-agents --prompt ...`; add flags for real configuration or trial isolation only. Reuse PowerShell argument splatting for repeated trials instead of adding a new CLI abstraction.
@@ -260,7 +260,7 @@ This ledger records the implementation mistakes the user repeatedly corrected. T
 | C10 | `Handoff.destination`, embedded reply channels, callbacks, or hidden final-report state | Keep work data in `Handoff` and routing in `Run` |
 | C11 | `chan func(...)`, closures containing future sends, or a generic turn scheduler | Receive the structured SDK result locally; explicitly send its domain payload after compaction |
 | C12 | Large `Run` bodies combining receive logic, SDK calls, serialization, compaction, and forwarding | Split processing into role-specific private methods; keep receive/process/send visible |
-| C13 | Inline role prompt blocks inside agent registration | Keep separate named prompt constants and a global `agentDefinitions` registration value |
+| C13 | Inline role prompt blocks inside agent registration | Keep each prompt beside its role in a constructor-local constant and collect definitions in the global `agentDefinitions` value |
 | C14 | Forwarding lambdas around every agent or repeated wrapper-heavy CLI invocations | Direct goroutine method calls, explicit arguments, and short commands |
 | C15 | Go executing and diagnosing everything, then instructing the model to copy its payload | The model uses its tools for the received goal; Go enforces harness policy |
 | C16 | Moving communication, file safety, or error handling entirely into prompt prose | Express real edges and lifecycle in Go; enforce safety through hooks and tools |
@@ -293,10 +293,11 @@ This ledger records the implementation mistakes the user repeatedly corrected. T
 ### 8.1 Checks in the Current Test File
 
 - `TestAgentDefinitionsContainWorkToolsOnly` and `TestAgentCommunicationRoutes`: the seven configured SDK members remain explicit and ordered, with work tools separated from channel routing.
-- `TestStructuredHandoffExcludesSession` and `TestStructuredResponseSchemaSelectsOneRoute`: structured response schemas describe the allowed targets, and the session pointer stays in the Go baton.
+- `TestStructuredHandoffExcludesSession` and `TestAgentStructuredResponseSchemas`: structured response schemas describe the exact allowed targets for all seven roles, and the session pointer stays in the Go baton.
 - `TestAgentChannelShutdown`: all roles receive initialized channels and exit through cancellation with `WaitGroup`; the error channel remains clear for this shutdown path.
 - `TestSessionPermissionPolicyUsesAgentTools`, `TestRoleFilePermissions`, `TestCommandHarness`, and `TestCommitRequiresAuthority`: permit the intended role/tool paths and reject representative unsafe ones.
-- `TestProductionSourcePolicies` and `TestRolesRemainStateless`: keep application deadlines, SDK `ToolInvocation` result plumbing, deferred process exit, custom result wrappers, and role state outside production code.
+- `TestProductionSourcePolicies` and `TestAgentMetadataIsConstructionOnly`: enforce the named team lifecycle with staged deferred cleanup, caller-controlled lifetime, SDK `ToolInvocation` use at the SDK callback boundary, and construction-only role metadata.
+- `TestLiveAgentStructuredResponses`: exercise every role's private model turn against one real shared Copilot SDK session and validate its typed route payload.
 - `TestVcpkgOutputPreserved` and `TestCommandLogKeepsDiagnosticsAndRedactsSecrets`: real vcpkg output comparison and exact non-secret log preservation.
 - Existing startup, environment, path-escape, and GitHub read-only checks remain relevant and reusable.
 
@@ -324,6 +325,8 @@ Live session `1799783a-3776-491e-90fc-193af6d2cbce` verified the structured-resp
 Cleanup session `2966d79c-d771-4268-8d1f-8cb33a7f30ef` verified the revised SDK event routine and explicit channel sends with the same dry-run class. The observed route was `Planner -> Environment Detector -> Planner -> Port Installer -> Planner`; `vcpkg install zlib:x64-windows --dry-run` exited 0, the final report was decoded from the structured response, and package writes remained zero.
 
 Final-binary session `279e30dd-4470-4b7a-ad06-42d83108271d` recorded `Planner -> Environment Detector -> Planner -> Port Installer` through structured targets. A later Installer/Doctor retry cycle continued until caller cancellation, providing live evidence for the existing cycle-limit acceptance item below.
+
+The 2026-11-29 `TestLiveAgentStructuredResponses` run exercised Planner, Environment Detector, Port Installer, Port Doctor, Port Editor, Triplet Editor, and Baseline Updater through their private SDK processing methods on one shared live session. Every role returned a payload accepted by its exact structured-response schema; the run passed in 69.38 seconds.
 
 Remaining acceptance includes a full Doctor/Editor repair cycle, triplet/host-facts rescheduling, verified baseline commit pairs in the current tool-led path, concurrent SDK-tool behavior, cross-platform builds, S11's live induced ONNX fault, and the documented S28/S29 security/host variants. A local test or prerequisite-negative run does not replace these.
 

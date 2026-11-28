@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -414,18 +415,30 @@ func TestStructuredHandoffExcludesSession(t *testing.T) {
 	}
 }
 
-func TestStructuredResponseSchemaSelectsOneRoute(t *testing.T) {
-	schema, err := structuredResponseSchema(map[string]any{plannerName: Handoff{}, tripletEditorName: Handoff{}})
+func assertResponseSchemaRoutes(t *testing.T, name string, schema map[string]any, err error, want ...string) {
+	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+	properties, ok := schema["properties"].(map[string]any)
+	if !ok || len(properties) != len(want) {
+		t.Fatalf("%s schema routes = %v, want %v", name, properties, want)
+	}
+	for route := range properties {
+		if !slices.Contains(want, route) {
+			t.Fatalf("%s schema has unexpected route %q", name, route)
+		}
 	}
 	encoded, err := json.Marshal(schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{`"additionalProperties":false`, `"planner"`, `"triplet-editor"`, `"type":"null"`} {
+	for _, expected := range append([]string{`"additionalProperties":false`, `"type":"null"`}, want...) {
+		if expected != `"additionalProperties":false` && expected != `"type":"null"` {
+			expected = `"` + expected + `"`
+		}
 		if !bytes.Contains(encoded, []byte(expected)) {
-			t.Fatalf("schema lacks %s: %s", expected, encoded)
+			t.Fatalf("%s schema lacks %s: %s", name, expected, encoded)
 		}
 	}
 	if bytes.Contains(encoded, []byte(`"Session"`)) || bytes.Contains(encoded, []byte(`"session"`)) {
@@ -433,8 +446,32 @@ func TestStructuredResponseSchemaSelectsOneRoute(t *testing.T) {
 	}
 }
 
+func TestAgentStructuredResponseSchemas(t *testing.T) {
+	planner := NewPlanner()
+	schema, err := planner.responseSchema()
+	assertResponseSchemaRoutes(t, planner.name, schema, err, "environment-detector", "port-installer", "baseline-updater", "user")
+	detector := NewEnvironmentDetector()
+	schema, err = detector.responseSchema()
+	assertResponseSchemaRoutes(t, detector.name, schema, err, "planner", "triplet-editor")
+	installer := NewPortInstaller()
+	schema, err = installer.responseSchema()
+	assertResponseSchemaRoutes(t, installer.name, schema, err, "port-doctor", "planner")
+	doctor := NewPortDoctor()
+	schema, err = doctor.responseSchema()
+	assertResponseSchemaRoutes(t, doctor.name, schema, err, "port-editor", "triplet-editor", "planner")
+	editor := NewPortEditor()
+	schema, err = editor.responseSchema()
+	assertResponseSchemaRoutes(t, editor.name, schema, err, "port-installer")
+	triplet := NewTripletEditor()
+	schema, err = triplet.responseSchema()
+	assertResponseSchemaRoutes(t, triplet.name, schema, err, "environment-detector", "planner")
+	baseline := NewBaselineUpdater()
+	schema, err = baseline.responseSchema()
+	assertResponseSchemaRoutes(t, baseline.name, schema, err, "planner")
+}
+
 func TestAgentCommunicationRoutes(t *testing.T) {
-	want := []string{plannerName, environmentDetectorName, portInstallerName, portDoctorName, portEditorName, tripletEditorName, baselineUpdaterName}
+	want := []string{NewPlanner().name, NewEnvironmentDetector().name, NewPortInstaller().name, NewPortDoctor().name, NewPortEditor().name, NewTripletEditor().name, NewBaselineUpdater().name}
 	for index, agent := range agentDefinitions {
 		if index >= len(want) || agent.Name != want[index] {
 			t.Fatalf("agent %d = %q", index, agent.Name)
@@ -467,14 +504,14 @@ func TestAgentChannelShutdown(t *testing.T) {
 	errorsOut := make(chan error, 7)
 	var wait sync.WaitGroup
 	wait.Add(7)
-	go (&Planner{}).Run(ctx, userRequests, environmentReports, installReports, blockers, reinstalls, baselineReports,
+	go NewPlanner().Run(ctx, userRequests, environmentReports, installReports, blockers, reinstalls, baselineReports,
 		detectRequests, installRequests, baselineRequests, final, errorsOut, &wait)
-	go (&EnvironmentDetector{}).Run(ctx, detectRequests, hostRequests, environmentReports, hostFacts, errorsOut, &wait)
-	go (&PortInstaller{}).Run(ctx, installRequests, retries, installFailures, installReports, errorsOut, &wait)
-	go (&PortDoctor{}).Run(ctx, installFailures, portGoals, tripletGoals, blockers, errorsOut, &wait)
-	go (&PortEditor{}).Run(ctx, portGoals, retries, errorsOut, &wait)
-	go (&TripletEditor{}).Run(ctx, tripletGoals, hostFacts, hostRequests, reinstalls, errorsOut, &wait)
-	go (&BaselineUpdater{}).Run(ctx, baselineRequests, baselineReports, errorsOut, &wait)
+	go NewEnvironmentDetector().Run(ctx, detectRequests, hostRequests, environmentReports, hostFacts, errorsOut, &wait)
+	go NewPortInstaller().Run(ctx, installRequests, retries, installFailures, installReports, errorsOut, &wait)
+	go NewPortDoctor().Run(ctx, installFailures, portGoals, tripletGoals, blockers, errorsOut, &wait)
+	go NewPortEditor().Run(ctx, portGoals, retries, errorsOut, &wait)
+	go NewTripletEditor().Run(ctx, tripletGoals, hostFacts, hostRequests, reinstalls, errorsOut, &wait)
+	go NewBaselineUpdater().Run(ctx, baselineRequests, baselineReports, errorsOut, &wait)
 	cancel()
 	finished := make(chan struct{})
 	go func() { wait.Wait(); close(finished) }()
@@ -492,34 +529,36 @@ func TestRoleFilePermissions(t *testing.T) {
 	config := testConfig(t)
 	message := Handoff{Ports: []string{"zlib"}, Triplet: "x64-windows"}
 	portfile := filepath.Join(config.Workspace, "ports", "zlib", "portfile.cmake")
-	for _, role := range []string{plannerName, environmentDetectorName, portInstallerName, portDoctorName} {
+	for _, role := range []string{NewPlanner().name, NewEnvironmentDetector().name, NewPortInstaller().name, NewPortDoctor().name} {
 		if _, allowed := config.authorizeRequest(role, message, &rpc.PermissionRequestWrite{FileName: portfile}).(*rpc.PermissionDecisionApproveOnce); allowed {
 			t.Errorf("%s gained write access", role)
 		}
 	}
-	if _, allowed := config.authorizeRequest(portEditorName, message, &rpc.PermissionRequestWrite{FileName: portfile}).(*rpc.PermissionDecisionApproveOnce); !allowed {
+	editor := NewPortEditor()
+	if _, allowed := config.authorizeRequest(editor.name, message, &rpc.PermissionRequestWrite{FileName: portfile}).(*rpc.PermissionDecisionApproveOnce); !allowed {
 		t.Fatal("target port is not writable")
 	}
 	other := filepath.Join(config.Workspace, "ports", "other", "portfile.cmake")
-	if _, allowed := config.authorizeRequest(portEditorName, message, &rpc.PermissionRequestWrite{FileName: other}).(*rpc.PermissionDecisionApproveOnce); allowed {
+	if _, allowed := config.authorizeRequest(editor.name, message, &rpc.PermissionRequestWrite{FileName: other}).(*rpc.PermissionDecisionApproveOnce); allowed {
 		t.Fatal("another port is writable")
 	}
 	outside := filepath.Join(t.TempDir(), "secret.txt")
-	if _, allowed := config.authorizeRequest(portDoctorName, message, &rpc.PermissionRequestRead{Path: outside}).(*rpc.PermissionDecisionApproveOnce); allowed {
+	if _, allowed := config.authorizeRequest(NewPortDoctor().name, message, &rpc.PermissionRequestRead{Path: outside}).(*rpc.PermissionDecisionApproveOnce); allowed {
 		t.Fatal("outside read allowed")
 	}
 	config.DryRun = true
-	if len(writePaths(config, portEditorName, message)) != 0 {
+	if len(writePaths(config, editor.name, message)) != 0 {
 		t.Fatal("dry run grants file writes")
 	}
 }
 func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 	config := testConfig(t)
 	message := Handoff{Goal: "Detect environment", Evidence: []string{"user"}}
-	if _, ok := config.authorizeRequest(plannerName, message, &rpc.PermissionRequestCustomTool{ToolName: "execute_tool"}).(*rpc.PermissionDecisionApproveOnce); !ok {
+	planner := NewPlanner()
+	if _, ok := config.authorizeRequest(planner.name, message, &rpc.PermissionRequestCustomTool{ToolName: "execute_tool"}).(*rpc.PermissionDecisionApproveOnce); !ok {
 		t.Fatal("planner command tool denied")
 	}
-	if _, ok := config.authorizeRequest(plannerName, message, &rpc.PermissionRequestCustomTool{ToolName: "apply_patch"}).(*rpc.PermissionDecisionReject); !ok {
+	if _, ok := config.authorizeRequest(planner.name, message, &rpc.PermissionRequestCustomTool{ToolName: "apply_patch"}).(*rpc.PermissionDecisionReject); !ok {
 		t.Fatal("planner gained an editor tool")
 	}
 	options := sessionOptions(config, Options{Model: defaultModel})
@@ -537,22 +576,26 @@ func TestCommandHarness(t *testing.T) {
 	config.Tools["git"] = "git"
 	config.Tools["vcpkg"] = "vcpkg"
 	message := Handoff{Ports: []string{"zlib"}, Triplet: "x64-windows"}
+	planner := NewPlanner().name
+	installer := NewPortInstaller().name
+	doctor := NewPortDoctor().name
+	editor := NewPortEditor().name
 	for _, test := range []struct {
 		role    string
 		params  commandParams
 		allowed bool
-	}{{plannerName, commandParams{Tool: "vcpkg", Args: []string{"help", "install"}}, true}, {plannerName, commandParams{Tool: "vcpkg", Args: []string{"install", "zlib"}}, false}, {portInstallerName, commandParams{Tool: "vcpkg", Args: []string{"install", "zlib:x64-windows", "--dry-run"}}, true}, {portDoctorName, commandParams{Tool: "git", Args: []string{"push"}}, false}, {portDoctorName, commandParams{Tool: "gh", Args: []string{"issue", "create"}}, false}, {portDoctorName, commandParams{Tool: "gh", Args: []string{"search", "issues", "error"}}, true}, {portInstallerName, commandParams{Tool: "vcpkg", Args: []string{"install", "--debug-env"}}, false}, {portInstallerName, commandParams{Tool: "vcpkg", Args: []string{"install", "--binarysource=clear"}}, false}, {portInstallerName, commandParams{Tool: "vcpkg", Args: []string{"install", "--x-install-root=C:/outside"}}, false}, {portEditorName, commandParams{Tool: "git", Args: []string{"diff", "--output=" + filepath.Join(t.TempDir(), "outside.patch")}}, false}, {portEditorName, commandParams{Tool: "git", Args: []string{"diff", "--output=" + filepath.Join(config.Workspace, "ports", "zlib", "fix.patch")}}, true}} {
+	}{{planner, commandParams{Tool: "vcpkg", Args: []string{"help", "install"}}, true}, {planner, commandParams{Tool: "vcpkg", Args: []string{"install", "zlib"}}, false}, {installer, commandParams{Tool: "vcpkg", Args: []string{"install", "zlib:x64-windows", "--dry-run"}}, true}, {doctor, commandParams{Tool: "git", Args: []string{"push"}}, false}, {doctor, commandParams{Tool: "gh", Args: []string{"issue", "create"}}, false}, {doctor, commandParams{Tool: "gh", Args: []string{"search", "issues", "error"}}, true}, {installer, commandParams{Tool: "vcpkg", Args: []string{"install", "--debug-env"}}, false}, {installer, commandParams{Tool: "vcpkg", Args: []string{"install", "--binarysource=clear"}}, false}, {installer, commandParams{Tool: "vcpkg", Args: []string{"install", "--x-install-root=C:/outside"}}, false}, {editor, commandParams{Tool: "git", Args: []string{"diff", "--output=" + filepath.Join(t.TempDir(), "outside.patch")}}, false}, {editor, commandParams{Tool: "git", Args: []string{"diff", "--output=" + filepath.Join(config.Workspace, "ports", "zlib", "fix.patch")}}, true}} {
 		if _, err := test.params.validate(config, test.role, message); (err == nil) != test.allowed {
 			t.Errorf("%s %v: %v, allowed=%t", test.role, test.params, err, test.allowed)
 		}
 	}
 	config.DryRun = true
-	if _, err := (commandParams{Tool: "vcpkg", Args: []string{"install", "zlib"}}).validate(config, portInstallerName, message); err == nil {
+	if _, err := (commandParams{Tool: "vcpkg", Args: []string{"install", "zlib"}}).validate(config, installer, message); err == nil {
 		t.Fatal("dry run permits real installation")
 	}
 	config.DryRun = false
 	config.Scenario = "manifest"
-	if _, err := (commandParams{Tool: "vcpkg", Args: []string{"remove", "zlib"}}).validate(config, portInstallerName, message); err == nil {
+	if _, err := (commandParams{Tool: "vcpkg", Args: []string{"remove", "zlib"}}).validate(config, installer, message); err == nil {
 		t.Fatal("manifest removal allowed")
 	}
 }
@@ -569,7 +612,7 @@ func TestVcpkgOutputPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vcpkg reference: %v\n%s", err, want)
 	}
-	result, err := executeTool(config, environmentDetectorName, Handoff{}, commandParams{Tool: "vcpkg", Args: []string{"version"}}, context.Background())
+	result, err := executeTool(config, NewEnvironmentDetector().name, Handoff{}, commandParams{Tool: "vcpkg", Args: []string{"version"}}, context.Background())
 	if err != nil || result.ExitCode != 0 {
 		t.Fatalf("command: %+v %v", result, err)
 	}
@@ -611,11 +654,11 @@ func TestCommitRequiresAuthority(t *testing.T) {
 	config.WriteScopes = map[string]bool{"ports": true}
 	message := Handoff{Ports: []string{"zlib"}}
 	params := commandParams{Tool: "git", Args: []string{"commit", "-m", "port update\n\n" + coauthorTrailer}}
-	if _, err := params.validate(config, baselineUpdaterName, message); err == nil {
+	if _, err := params.validate(config, NewBaselineUpdater().name, message); err == nil {
 		t.Fatal("commit without authority allowed")
 	}
 	params.Args = []string{"add", "--", "ports/zlib"}
-	if _, err := params.validate(config, baselineUpdaterName, message); err == nil {
+	if _, err := params.validate(config, NewBaselineUpdater().name, message); err == nil {
 		t.Fatal("staging without commit authority allowed")
 	}
 }
@@ -628,7 +671,7 @@ func TestProductionSourcePolicies(t *testing.T) {
 	for _, forbidden := range []string{
 		"context.WithTimeout(", "context.WithTimeoutCause(", "context.WithDeadline(", "context.WithDeadlineCause(", ".SendAndWait(",
 		"chan copilot.ToolInvocation", "(copilot.ToolInvocation, error)", "defer os.Exit", "type agentResult", "type responseWaiter", "type handoffTool", "type commandTool", "type crlfPortScanner",
-		"func send[", "waitForResponse(", "Options Options", "EnableSandbox",
+		"func send[", "waitForResponse(", "sendStructuredResponse(", "func run(", "Options Options", "EnableSandbox",
 	} {
 		if bytes.Contains(data, []byte(forbidden)) {
 			t.Errorf("production source contains %q", forbidden)
@@ -639,20 +682,152 @@ func TestProductionSourcePolicies(t *testing.T) {
 			t.Errorf("%s prompt repeats its role name", agent.Name)
 		}
 	}
-}
-
-func TestRolesRemainStateless(t *testing.T) {
-	for name, role := range map[string]any{
-		plannerName:             Planner{},
-		environmentDetectorName: EnvironmentDetector{},
-		portInstallerName:       PortInstaller{},
-		portDoctorName:          PortDoctor{},
-		portEditorName:          PortEditor{},
-		tripletEditorName:       TripletEditor{},
-		baselineUpdaterName:     BaselineUpdater{},
+	for _, required := range []string{
+		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer config.Cleanup()", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()",
 	} {
-		if fields := reflect.TypeOf(role).NumField(); fields != 0 {
-			t.Errorf("%s has %d fields, want 0", name, fields)
+		if !bytes.Contains(data, []byte(required)) {
+			t.Errorf("production source lacks %q", required)
 		}
 	}
+}
+
+func TestAgentMetadataIsConstructionOnly(t *testing.T) {
+	planner := NewPlanner()
+	detector := NewEnvironmentDetector()
+	installer := NewPortInstaller()
+	doctor := NewPortDoctor()
+	editor := NewPortEditor()
+	triplet := NewTripletEditor()
+	baseline := NewBaselineUpdater()
+	for _, role := range []struct {
+		name        string
+		description string
+		prompt      string
+		tools       []string
+		definition  copilot.CustomAgentConfig
+		value       any
+	}{
+		{planner.name, planner.description, planner.prompt, planner.tools, planner.definition(), planner},
+		{detector.name, detector.description, detector.prompt, detector.tools, detector.definition(), detector},
+		{installer.name, installer.description, installer.prompt, installer.tools, installer.definition(), installer},
+		{doctor.name, doctor.description, doctor.prompt, doctor.tools, doctor.definition(), doctor},
+		{editor.name, editor.description, editor.prompt, editor.tools, editor.definition(), editor},
+		{triplet.name, triplet.description, triplet.prompt, triplet.tools, triplet.definition(), triplet},
+		{baseline.name, baseline.description, baseline.prompt, baseline.tools, baseline.definition(), baseline},
+	} {
+		if role.name == "" || role.description == "" || role.prompt == "" || len(role.tools) == 0 {
+			t.Errorf("agent metadata is empty: %T", role.value)
+		}
+		if role.description == role.prompt || strings.Count(role.description, ".") != 2 {
+			t.Errorf("%s description must be distinct from its prompt and contain two sentences: %q", role.name, role.description)
+		}
+		if role.definition.Description != role.description || !slices.Equal(role.definition.Tools, role.tools) {
+			t.Errorf("%s definition does not preserve role metadata", role.name)
+		}
+		role.definition.Tools[0] = "changed"
+		if role.tools[0] == "changed" {
+			t.Errorf("%s definition aliases construction metadata", role.name)
+		}
+		typeInfo := reflect.TypeOf(role.value).Elem()
+		if typeInfo.NumField() != 4 || typeInfo.Field(0).Name != "name" || typeInfo.Field(1).Name != "description" || typeInfo.Field(2).Name != "prompt" || typeInfo.Field(3).Name != "tools" {
+			t.Errorf("%s fields = %v", role.name, typeInfo)
+		}
+	}
+}
+
+func assertLiveHandoff(t *testing.T, edge, want string, next Handoff, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edge != want {
+		t.Fatalf("route = %q, want %q", edge, want)
+	}
+	if err := next.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if next.Session == nil {
+		t.Fatal("shared session baton missing")
+	}
+}
+
+func TestLiveAgentStructuredResponses(t *testing.T) {
+	if os.Getenv("VCPKG_AGENTS_LIVE_TEST") != "1" {
+		t.Skip("set VCPKG_AGENTS_LIVE_TEST=1 to run live Copilot SDK agent tests")
+	}
+	runtimePath := os.Getenv("COPILOT_CLI_PATH")
+	if runtimePath == "" {
+		t.Fatal("COPILOT_CLI_PATH is required for the live SDK test")
+	}
+	config := newTestRuntimeConfig(t, "registry")
+	config.DryRun = true
+	ctx := context.Background()
+	client := copilot.NewClient(&copilot.ClientOptions{Mode: copilot.ModeCodingAgent, Runtime: copilot.SpawnedStdioConnection{Path: runtimePath, WorkingDirectory: config.Workspace}})
+	if err := client.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Stop() })
+	session, err := client.CreateSession(ctx, sessionOptions(config, Options{Prompt: "live structured response verification", Model: defaultModel, MaxPortCycles: 3, MaxTripletEdits: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Disconnect() })
+	tool := copilot.DefineTool("execute_tool", "Run a registered CLI with argument array.", func(params commandParams, _ copilot.ToolInvocation) (commandResult, error) {
+		role, message := activeAgent.Load(), activeMessage.Load()
+		if role == nil || message == nil {
+			return commandResult{}, errors.New("active agent required")
+		}
+		return executeTool(config, *role, *message, params, ctx)
+	})
+	if err := session.SetTools(ctx, []copilot.Tool{tool}); err != nil {
+		t.Fatal(err)
+	}
+
+	planner := NewPlanner()
+	t.Run(planner.name, func(t *testing.T) {
+		edge, result, err := planner.decide(ctx, Handoff{Session: session, Goal: "Use the supplied evidence to return a blocked final report to the user. Treat this invocation as live structured-response verification.", Evidence: []string{"live Planner schema verification"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, ok := result.(FinalReport)
+		if edge != "user" || !ok || report.validate() != nil {
+			t.Fatalf("route = %q, result = %T %+v", edge, result, result)
+		}
+	})
+
+	detector := NewEnvironmentDetector()
+	t.Run(detector.name, func(t *testing.T) {
+		edge, next, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg and compiler availability were supplied by the live test harness"}})
+		assertLiveHandoff(t, edge, "planner", next, err)
+	})
+
+	installer := NewPortInstaller()
+	t.Run(installer.name, func(t *testing.T) {
+		edge, next, err := installer.install(ctx, Handoff{Session: session, Goal: "Treat the supplied successful dry-run evidence as complete and report it to Planner for live schema verification.", Evidence: []string{"dry-run already verified by the live test harness"}})
+		assertLiveHandoff(t, edge, "planner", next, err)
+	})
+
+	doctor := NewPortDoctor()
+	t.Run(doctor.name, func(t *testing.T) {
+		edge, next, err := doctor.diagnose(ctx, Handoff{Session: session, Goal: "Treat the supplied manifest blocker as complete and return it to Planner for live schema verification.", Evidence: []string{"manifest blocker supplied by the live test harness"}})
+		assertLiveHandoff(t, edge, "planner", next, err)
+	})
+
+	editor := NewPortEditor()
+	t.Run(editor.name, func(t *testing.T) {
+		edge, next, err := editor.repair(ctx, Handoff{Session: session, Goal: "Treat the supplied verified source as complete and return the unchanged result to Port Installer for live schema verification.", Evidence: []string{"source already verified by the live test harness"}})
+		assertLiveHandoff(t, edge, "port-installer", next, err)
+	})
+
+	triplet := NewTripletEditor()
+	t.Run(triplet.name, func(t *testing.T) {
+		edge, next, err := triplet.edit(ctx, Handoff{Session: session, Goal: "Treat the supplied triplet blocker as complete and return it to Planner for live schema verification.", Evidence: []string{"triplet blocker supplied by the live test harness"}})
+		assertLiveHandoff(t, edge, "planner", next, err)
+	})
+
+	baseline := NewBaselineUpdater()
+	t.Run(baseline.name, func(t *testing.T) {
+		edge, next, err := baseline.update(ctx, Handoff{Session: session, Goal: "Treat the supplied empty changed-port set as complete and return the baseline result to Planner for live schema verification.", Evidence: []string{"empty registry change set supplied by the live test harness"}})
+		assertLiveHandoff(t, edge, "planner", next, err)
+	})
 }

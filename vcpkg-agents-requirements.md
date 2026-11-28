@@ -449,7 +449,7 @@ As any user, I want clear reports of conditions the team cannot fix, so that I k
 | NFR-7 | Cache: the team MUST NOT disable binary caching to work around a failure. It SHOULD limit `--editable`. | §Design Policy |
 | NFR-8 | Portability: Windows, Linux, macOS. Native, current shells (PowerShell, Bash, Zsh). | §Tools |
 | NFR-9 | Evidence: every diagnosis and report cites logs, documents, issues, or pull requests. | Q&A "Why the Planner comes first?" |
-| NFR-10 | Errors: `main` waits on an error channel. It is closed unused on success. It carries all error messages on failure. | §Implementation Styles |
+| NFR-10 | Errors: `runVcpkgAgentTeam` waits on an error channel. It is closed unused on success. It carries all error messages on failure. | §Implementation Styles |
 
 ## 8. Constraints and Assumptions
 
@@ -536,4 +536,4 @@ The ideation calls the user stories "ideas to test vcpkg team". This table links
 
 Scenarios without local evidence (US-2.1, US-2.4, US-3, US-4, US-6, US-7) need network access, other hosts, or real upstream changes. They remain design-level until the team exists.
 
-Implementation coverage in `vcpkg-agents_test.go` now exercises the local registry dry run (including the compiled CLI and one live shared SDK session), manifest dry run, unknown port, unsupported target, real install/remove, patch generation, two local baseline commits, version-record tree guards, environment blockers, hooks, and all member definitions. No mock, fake, or stub is used. A full Doctor/Editor repair and Triplet Editor reinstall remain live-fixture tests rather than verified implementation acceptance.
+Implementation coverage in `vcpkg-agents_test.go` now exercises the local registry dry run (including the compiled CLI and one live shared SDK session), manifest dry run, unknown port, unsupported target, real install/remove, patch generation, two local baseline commits, version-record tree guards, environment blockers, hooks, exact route schemas, and all member definitions. `TestLiveAgentStructuredResponses` executes every member's private processing method against one real shared Copilot SDK session; all checks use real implementations and dependencies. Verified implementation acceptance currently covers the individual live turns, while a full Doctor/Editor repair and Triplet Editor reinstall remain live-fixture scenarios.
