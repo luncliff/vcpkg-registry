@@ -1427,51 +1427,54 @@ func (planner *Planner) responseSchema() (map[string]any, error) {
 	})
 }
 
-func (planner *Planner) decide(ctx context.Context, message Handoff) (string, any, error) {
-	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: planner.name}); err != nil {
-		return "", nil, err
+func (planner *Planner) decide(ctx context.Context, message Handoff) (target string, result any, err error) {
+	if _, err = message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: planner.name}); err != nil {
+		return
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return "", nil, err
+		return
 	}
 	schema, err := planner.responseSchema()
 	if err != nil {
-		return "", nil, err
+		return
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(planner.name), ResponseSchema: schema})
 	if err != nil {
-		return "", nil, err
+		return
 	}
 	response, err := decodeStructuredResponse(content)
 	if err != nil {
-		return "", nil, err
+		return
 	}
-	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return "", nil, err
+	if _, err = message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
+		return
 	}
-	for target, raw := range response {
-		if target == "user" {
+	for selectedTarget, raw := range response {
+		if selectedTarget == "user" {
 			var report FinalReport
-			if err := json.Unmarshal(raw, &report); err != nil {
-				return "", nil, err
+			if err = json.Unmarshal(raw, &report); err != nil {
+				return
 			}
-			if err := report.validate(); err != nil {
-				return "", nil, err
+			if err = report.validate(); err != nil {
+				return
 			}
-			return target, report, nil
+			target, result = selectedTarget, report
+			return
 		}
 		var handoff Handoff
-		if err := json.Unmarshal(raw, &handoff); err != nil {
-			return "", nil, err
+		if err = json.Unmarshal(raw, &handoff); err != nil {
+			return
 		}
-		if err := handoff.validate(); err != nil {
-			return "", nil, err
+		if err = handoff.validate(); err != nil {
+			return
 		}
 		handoff.Session = message.Session
-		return target, handoff, nil
+		target, result = selectedTarget, handoff
+		return
 	}
-	return "", nil, errors.New("Planner returned without a route")
+	err = errors.New("Planner returned without a route")
+	return
 }
 
 type EnvironmentDetector struct {
@@ -1540,41 +1543,43 @@ func (detector *EnvironmentDetector) responseSchema() (map[string]any, error) {
 	})
 }
 
-func (detector *EnvironmentDetector) detect(ctx context.Context, message Handoff) (string, Handoff, error) {
-	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: detector.name}); err != nil {
-		return "", Handoff{}, err
+func (detector *EnvironmentDetector) detect(ctx context.Context, message Handoff) (target string, handoff Handoff, err error) {
+	if _, err = message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: detector.name}); err != nil {
+		return
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	schema, err := detector.responseSchema()
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(detector.name), ResponseSchema: schema})
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	response, err := decodeStructuredResponse(content)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
-	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return "", Handoff{}, err
+	if _, err = message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
+		return
 	}
-	for target, raw := range response {
-		var handoff Handoff
-		if err := json.Unmarshal(raw, &handoff); err != nil {
-			return "", Handoff{}, err
+	for selectedTarget, raw := range response {
+		var decoded Handoff
+		if err = json.Unmarshal(raw, &decoded); err != nil {
+			return
 		}
-		if err := handoff.validate(); err != nil {
-			return "", Handoff{}, err
+		if err = decoded.validate(); err != nil {
+			return
 		}
-		handoff.Session = message.Session
-		return target, handoff, nil
+		decoded.Session = message.Session
+		target, handoff = selectedTarget, decoded
+		return
 	}
-	return "", Handoff{}, errors.New("Environment Detector returned without a route")
+	err = errors.New("Environment Detector returned without a route")
+	return
 }
 
 type PortInstaller struct {
@@ -1646,41 +1651,43 @@ func (installer *PortInstaller) responseSchema() (map[string]any, error) {
 	})
 }
 
-func (installer *PortInstaller) install(ctx context.Context, message Handoff) (string, Handoff, error) {
-	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: installer.name}); err != nil {
-		return "", Handoff{}, err
+func (installer *PortInstaller) install(ctx context.Context, message Handoff) (target string, handoff Handoff, err error) {
+	if _, err = message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: installer.name}); err != nil {
+		return
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	schema, err := installer.responseSchema()
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(installer.name), ResponseSchema: schema})
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	response, err := decodeStructuredResponse(content)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
-	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return "", Handoff{}, err
+	if _, err = message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
+		return
 	}
-	for target, raw := range response {
-		var handoff Handoff
-		if err := json.Unmarshal(raw, &handoff); err != nil {
-			return "", Handoff{}, err
+	for selectedTarget, raw := range response {
+		var decoded Handoff
+		if err = json.Unmarshal(raw, &decoded); err != nil {
+			return
 		}
-		if err := handoff.validate(); err != nil {
-			return "", Handoff{}, err
+		if err = decoded.validate(); err != nil {
+			return
 		}
-		handoff.Session = message.Session
-		return target, handoff, nil
+		decoded.Session = message.Session
+		target, handoff = selectedTarget, decoded
+		return
 	}
-	return "", Handoff{}, errors.New("Port Installer returned without a route")
+	err = errors.New("Port Installer returned without a route")
+	return
 }
 
 type PortDoctor struct {
@@ -1755,41 +1762,43 @@ func (doctor *PortDoctor) responseSchema() (map[string]any, error) {
 	})
 }
 
-func (doctor *PortDoctor) diagnose(ctx context.Context, message Handoff) (string, Handoff, error) {
-	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: doctor.name}); err != nil {
-		return "", Handoff{}, err
+func (doctor *PortDoctor) diagnose(ctx context.Context, message Handoff) (target string, handoff Handoff, err error) {
+	if _, err = message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: doctor.name}); err != nil {
+		return
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	schema, err := doctor.responseSchema()
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(doctor.name), ResponseSchema: schema})
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	response, err := decodeStructuredResponse(content)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
-	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return "", Handoff{}, err
+	if _, err = message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
+		return
 	}
-	for target, raw := range response {
-		var handoff Handoff
-		if err := json.Unmarshal(raw, &handoff); err != nil {
-			return "", Handoff{}, err
+	for selectedTarget, raw := range response {
+		var decoded Handoff
+		if err = json.Unmarshal(raw, &decoded); err != nil {
+			return
 		}
-		if err := handoff.validate(); err != nil {
-			return "", Handoff{}, err
+		if err = decoded.validate(); err != nil {
+			return
 		}
-		handoff.Session = message.Session
-		return target, handoff, nil
+		decoded.Session = message.Session
+		target, handoff = selectedTarget, decoded
+		return
 	}
-	return "", Handoff{}, errors.New("Port Doctor returned without a route")
+	err = errors.New("Port Doctor returned without a route")
+	return
 }
 
 type PortEditor struct {
@@ -1844,34 +1853,36 @@ func (editor *PortEditor) responseSchema() (map[string]any, error) {
 	return responseSchema(Handoff{})
 }
 
-func (editor *PortEditor) repair(ctx context.Context, message Handoff) (Handoff, error) {
-	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: editor.name}); err != nil {
-		return Handoff{}, err
+func (editor *PortEditor) repair(ctx context.Context, message Handoff) (handoff Handoff, err error) {
+	if _, err = message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: editor.name}); err != nil {
+		return
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return Handoff{}, err
+		return
 	}
 	schema, err := editor.responseSchema()
 	if err != nil {
-		return Handoff{}, err
+		return
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(editor.name), ResponseSchema: schema})
 	if err != nil {
-		return Handoff{}, err
+		return
 	}
-	var handoff Handoff
-	if err := json.Unmarshal([]byte(content), &handoff); err != nil {
-		return Handoff{}, fmt.Errorf("decode structured response: %w", err)
+	var decoded Handoff
+	if err = json.Unmarshal([]byte(content), &decoded); err != nil {
+		err = fmt.Errorf("decode structured response: %w", err)
+		return
 	}
-	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return Handoff{}, err
+	if _, err = message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
+		return
 	}
-	if err := handoff.validate(); err != nil {
-		return Handoff{}, err
+	if err = decoded.validate(); err != nil {
+		return
 	}
-	handoff.Session = message.Session
-	return handoff, nil
+	decoded.Session = message.Session
+	handoff = decoded
+	return
 }
 
 type TripletEditor struct {
@@ -1939,41 +1950,43 @@ func (editor *TripletEditor) responseSchema() (map[string]any, error) {
 	})
 }
 
-func (editor *TripletEditor) edit(ctx context.Context, message Handoff) (string, Handoff, error) {
-	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: editor.name}); err != nil {
-		return "", Handoff{}, err
+func (editor *TripletEditor) edit(ctx context.Context, message Handoff) (target string, handoff Handoff, err error) {
+	if _, err = message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: editor.name}); err != nil {
+		return
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	schema, err := editor.responseSchema()
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(editor.name), ResponseSchema: schema})
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
 	response, err := decodeStructuredResponse(content)
 	if err != nil {
-		return "", Handoff{}, err
+		return
 	}
-	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return "", Handoff{}, err
+	if _, err = message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
+		return
 	}
-	for target, raw := range response {
-		var handoff Handoff
-		if err := json.Unmarshal(raw, &handoff); err != nil {
-			return "", Handoff{}, err
+	for selectedTarget, raw := range response {
+		var decoded Handoff
+		if err = json.Unmarshal(raw, &decoded); err != nil {
+			return
 		}
-		if err := handoff.validate(); err != nil {
-			return "", Handoff{}, err
+		if err = decoded.validate(); err != nil {
+			return
 		}
-		handoff.Session = message.Session
-		return target, handoff, nil
+		decoded.Session = message.Session
+		target, handoff = selectedTarget, decoded
+		return
 	}
-	return "", Handoff{}, errors.New("Triplet Editor returned without a route")
+	err = errors.New("Triplet Editor returned without a route")
+	return
 }
 
 type BaselineUpdater struct {
@@ -2030,34 +2043,36 @@ func (updater *BaselineUpdater) responseSchema() (map[string]any, error) {
 	return responseSchema(Handoff{})
 }
 
-func (updater *BaselineUpdater) update(ctx context.Context, message Handoff) (Handoff, error) {
-	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: updater.name}); err != nil {
-		return Handoff{}, err
+func (updater *BaselineUpdater) update(ctx context.Context, message Handoff) (handoff Handoff, err error) {
+	if _, err = message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: updater.name}); err != nil {
+		return
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return Handoff{}, err
+		return
 	}
 	schema, err := updater.responseSchema()
 	if err != nil {
-		return Handoff{}, err
+		return
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(updater.name), ResponseSchema: schema})
 	if err != nil {
-		return Handoff{}, err
+		return
 	}
-	var handoff Handoff
-	if err := json.Unmarshal([]byte(content), &handoff); err != nil {
-		return Handoff{}, fmt.Errorf("decode structured response: %w", err)
+	var decoded Handoff
+	if err = json.Unmarshal([]byte(content), &decoded); err != nil {
+		err = fmt.Errorf("decode structured response: %w", err)
+		return
 	}
-	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return Handoff{}, err
+	if _, err = message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
+		return
 	}
-	if err := handoff.validate(); err != nil {
-		return Handoff{}, err
+	if err = decoded.validate(); err != nil {
+		return
 	}
-	handoff.Session = message.Session
-	return handoff, nil
+	decoded.Session = message.Session
+	handoff = decoded
+	return
 }
 
 type commandParams struct {
