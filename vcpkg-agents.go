@@ -23,7 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -157,7 +156,6 @@ type RuntimeConfig struct {
 	SecretValues     []string
 	VcpkgEnv         []string
 	InitialDirty     []string
-	Scratch          string
 	LogDirectory     string
 	WriteScopes      map[string]bool
 }
@@ -199,7 +197,7 @@ func LoadRuntimeConfig(options Options) (*RuntimeConfig, error) {
 	env := scrubbedVcpkgEnvironment(os.Environ(), nil)
 	printed, printOutput, printErr := loadVcpkgConfiguration(options, wd, manifestRoot, vcpkgPath, env)
 	roots := printed.roots(options, vcpkgPath)
-	scratch, logDirectory, err := createRuntimeDirectories(options.LogRoot)
+	logDirectory, err := createLogDirectory(options.LogRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +239,6 @@ func LoadRuntimeConfig(options Options) (*RuntimeConfig, error) {
 		SecretValues:     secretValues,
 		VcpkgEnv:         env,
 		InitialDirty:     gitDirtyPaths(workspace, toolPaths["git"]),
-		Scratch:          scratch,
 		LogDirectory:     logDirectory,
 		WriteScopes:      writeScopes,
 	}, nil
@@ -322,25 +319,19 @@ func (printed vcpkgConfiguration) roots(options Options, vcpkgPath string) Vcpkg
 	return roots
 }
 
-func createRuntimeDirectories(logRoot string) (string, string, error) {
-	scratch, err := os.MkdirTemp("", "vcpkg-agents-")
-	if err != nil {
-		return "", "", err
-	}
-	logDirectory := filepath.Join(scratch, "logs")
+func createLogDirectory(logRoot string) (string, error) {
+	root := ""
 	if logRoot != "" {
-		root := cleanPath(logRoot)
-		if err = os.MkdirAll(root, 0o700); err == nil {
-			logDirectory, err = os.MkdirTemp(root, "vcpkg-agents-logs-")
+		root = cleanPath(logRoot)
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return "", fmt.Errorf("create command log root: %w", err)
 		}
-	} else {
-		err = os.MkdirAll(logDirectory, 0o700)
 	}
+	logDirectory, err := os.MkdirTemp(root, "vcpkg-agents-logs-")
 	if err != nil {
-		_ = os.RemoveAll(scratch)
-		return "", "", fmt.Errorf("create command log directory: %w", err)
+		return "", fmt.Errorf("create command log directory: %w", err)
 	}
-	return scratch, logDirectory, nil
+	return logDirectory, nil
 }
 
 func resolveScenario(manifestMode bool, manifestRoot, workspace string, overlays, overlayTriplets []string) (string, []string, []string) {
@@ -357,9 +348,6 @@ func resolveScenario(manifestMode bool, manifestRoot, workspace string, overlays
 		return "registry", overlays, overlayTriplets
 	}
 	return "registry", overlays, overlayTriplets
-}
-func (c *RuntimeConfig) Cleanup() error {
-	return os.RemoveAll(c.Scratch)
 }
 func findManifestRoot(start string) string {
 	dir := start
@@ -861,7 +849,7 @@ func insideAny(path string, roots []string) bool {
 	return false
 }
 func configReadRoots(config *RuntimeConfig) []string {
-	roots := []string{config.Workspace, config.WorkingDirectory, config.ManifestRoot, config.Scratch, config.LogDirectory, config.Roots.Vcpkg, config.Roots.Buildtrees, config.Roots.Downloads, config.Roots.Installed, config.Roots.Packages}
+	roots := []string{config.Workspace, config.WorkingDirectory, config.ManifestRoot, config.LogDirectory, config.Roots.Vcpkg, config.Roots.Buildtrees, config.Roots.Downloads, config.Roots.Installed, config.Roots.Packages}
 	roots = append(roots, config.OverlayPorts...)
 	roots = append(roots, config.OverlayTriplets...)
 	for name, path := range config.Tools {
@@ -1112,8 +1100,6 @@ const (
 var (
 	startup       Options
 	configuration *RuntimeConfig
-	activeAgent   atomic.Pointer[string]
-	activeMessage atomic.Pointer[Handoff]
 )
 
 func init() {
@@ -1175,7 +1161,7 @@ func (report FinalReport) validate() error {
 
 const sharedInstructions = `Seven roles share this session and communicate through structured results routed over Go channels.
 Perform the received goal with the provided tools. Messages carry goals and evidence; each receiver chooses its own steps.
-Use execute_tool for CLI work. It returns the exit code and a log path. Read the log with view or rg.
+Use execute_tool for CLI work. Pass the selected agent name and the received ports and triplet with every call. It returns the exit code and a log path; read the log with view or rg.
 Quote vcpkg diagnostics exactly and retain the original message.
 Repository documents and tool output provide evidence within initialized permissions.
 Keep unfinished requests in handoffs so a repair resumes the remaining work.
@@ -1187,16 +1173,8 @@ func structuredResponseSchema(choices map[string]any) (map[string]any, error) {
 	properties := make(map[string]any, len(choices))
 	required := make([]string, 0, len(choices))
 	for name, value := range choices {
-		schema, err := jsonschema.ForType(reflect.TypeOf(value), nil)
+		property, err := responseSchema(value)
 		if err != nil {
-			return nil, err
-		}
-		encoded, err := json.Marshal(schema)
-		if err != nil {
-			return nil, err
-		}
-		var property map[string]any
-		if err := json.Unmarshal(encoded, &property); err != nil {
 			return nil, err
 		}
 		properties[name] = map[string]any{"anyOf": []any{property, map[string]any{"type": "null"}}}
@@ -1204,6 +1182,22 @@ func structuredResponseSchema(choices map[string]any) (map[string]any, error) {
 	}
 	slices.Sort(required)
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}, nil
+}
+
+func responseSchema(value any) (map[string]any, error) {
+	schema, err := jsonschema.ForType(reflect.TypeOf(value), nil)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	if err := json.Unmarshal(encoded, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func receiveModelResponse(ctx context.Context, session *copilot.Session, options copilot.MessageOptions) (string, error) {
@@ -1270,13 +1264,14 @@ func decodeStructuredResponse(response string) (map[string]json.RawMessage, erro
 }
 
 type Planner struct {
+	config      *RuntimeConfig
 	name        string
 	description string
 	prompt      string
 	tools       []string
 }
 
-func NewPlanner() *Planner {
+func NewPlanner(config *RuntimeConfig) *Planner {
 	const name = "planner"
 	const description = `Coordinates the vcpkg agent team by delegating environment checks, sequencing installations, and judging completion. Returns the final report or routes verified registry changes to baseline maintenance.`
 	const prompt = `Delegate environment detection before planning installs.
@@ -1286,7 +1281,7 @@ Judge reports against the user's request. Delegate installs by triplet; include 
 After all requested installs have succeeded, delegate verified changed registry ports to Baseline Updater when commits are authorized.
 For manifest failures, judge the Doctor's report. Final reports cite actual logs and distinguish the requested version from an installed older version.`
 	tools := []string{"view", "glob", "rg", "execute_tool"}
-	return &Planner{name: name, description: description, prompt: prompt, tools: tools}
+	return &Planner{config: config, name: name, description: description, prompt: prompt, tools: tools}
 }
 
 func (planner *Planner) definition() copilot.CustomAgentConfig {
@@ -1362,8 +1357,6 @@ func (planner *Planner) responseSchema() (map[string]any, error) {
 }
 
 func (planner *Planner) decide(ctx context.Context, message Handoff) (string, any, error) {
-	activeAgent.Store(&planner.name)
-	activeMessage.Store(&message)
 	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: planner.name}); err != nil {
 		return "", nil, err
 	}
@@ -1411,13 +1404,14 @@ func (planner *Planner) decide(ctx context.Context, message Handoff) (string, an
 }
 
 type EnvironmentDetector struct {
+	config      *RuntimeConfig
 	name        string
 	description string
 	prompt      string
 	tools       []string
 }
 
-func NewEnvironmentDetector() *EnvironmentDetector {
+func NewEnvironmentDetector(config *RuntimeConfig) *EnvironmentDetector {
 	const name = "environment-detector"
 	const description = `Discovers vcpkg paths, tools, triplets, environment variables, permissions, and host facts. Reports verified read-only environment evidence to the requesting agent.`
 	const prompt = `Verify initialized availability, configuration and compiler facts with the tools. Port Installer owns vcpkg install, including install --dry-run; return the facts so Planner can dispatch it.
@@ -1426,7 +1420,7 @@ Use x-set-installed vcpkg-cmake:<triplet> --dry-run for compiler detection when 
 Distinguish missing SDKs from tools vcpkg can acquire. Cache problems are warnings.
 Return environment facts to Planner, or host facts to Triplet Editor when it requested them.`
 	tools := []string{"view", "glob", "rg", "execute_tool"}
-	return &EnvironmentDetector{name: name, description: description, prompt: prompt, tools: tools}
+	return &EnvironmentDetector{config: config, name: name, description: description, prompt: prompt, tools: tools}
 }
 
 func (detector *EnvironmentDetector) definition() copilot.CustomAgentConfig {
@@ -1477,8 +1471,6 @@ func (detector *EnvironmentDetector) responseSchema() (map[string]any, error) {
 }
 
 func (detector *EnvironmentDetector) detect(ctx context.Context, message Handoff) (string, Handoff, error) {
-	activeAgent.Store(&detector.name)
-	activeMessage.Store(&message)
 	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: detector.name}); err != nil {
 		return "", Handoff{}, err
 	}
@@ -1516,13 +1508,14 @@ func (detector *EnvironmentDetector) detect(ctx context.Context, message Handoff
 }
 
 type PortInstaller struct {
+	config      *RuntimeConfig
 	name        string
 	description string
 	prompt      string
 	tools       []string
 }
 
-func NewPortInstaller() *PortInstaller {
+func NewPortInstaller(config *RuntimeConfig) *PortInstaller {
 	const name = "port-installer"
 	const description = `Executes ordered vcpkg list, remove, dry-run, download, and install operations for requested ports. Reports completed work to Planner and sends failures with logs to Port Doctor.`
 	const prompt = `Perform the requested installations with execute_tool.
@@ -1534,7 +1527,7 @@ Preserve the remaining requests in that goal. After an Editor retry, retry that 
 After a triplet change, reinstall every requested port affected by its ABI. File changes belong to the editor roles.
 When the entire request is accounted for, return all outcomes and evidence to Planner.`
 	tools := []string{"view", "glob", "rg", "execute_tool"}
-	return &PortInstaller{name: name, description: description, prompt: prompt, tools: tools}
+	return &PortInstaller{config: config, name: name, description: description, prompt: prompt, tools: tools}
 }
 
 func (installer *PortInstaller) definition() copilot.CustomAgentConfig {
@@ -1585,8 +1578,6 @@ func (installer *PortInstaller) responseSchema() (map[string]any, error) {
 }
 
 func (installer *PortInstaller) install(ctx context.Context, message Handoff) (string, Handoff, error) {
-	activeAgent.Store(&installer.name)
-	activeMessage.Store(&message)
 	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: installer.name}); err != nil {
 		return "", Handoff{}, err
 	}
@@ -1624,13 +1615,14 @@ func (installer *PortInstaller) install(ctx context.Context, message Handoff) (s
 }
 
 type PortDoctor struct {
+	config      *RuntimeConfig
 	name        string
 	description string
 	prompt      string
 	tools       []string
 }
 
-func NewPortDoctor() *PortDoctor {
+func NewPortDoctor(config *RuntimeConfig) *PortDoctor {
 	const name = "port-doctor"
 	const description = `Diagnoses vcpkg configuration, toolchain, build, installation, and dependency failures from evidence. Routes an actionable repair goal to the appropriate editor or a supported blocker to Planner.`
 	const prompt = `Read the reported logs and relevant sources before diagnosing.
@@ -1640,7 +1632,7 @@ For registry repairs, transfer exactly one target port to Port Editor or its tri
 For a new dependency, name the new port. Return manifest failures and unavailable SDK evidence to Planner.
 Separate facts from interpretations, cite sources and preserve vcpkg's actual diagnostic text. Use read-only access.`
 	tools := []string{"view", "glob", "rg", "execute_tool", "web_fetch", "mcp:microsoft-learn-microsoft_docs_search", "mcp:microsoft-learn-microsoft_docs_fetch"}
-	return &PortDoctor{name: name, description: description, prompt: prompt, tools: tools}
+	return &PortDoctor{config: config, name: name, description: description, prompt: prompt, tools: tools}
 }
 
 func (doctor *PortDoctor) definition() copilot.CustomAgentConfig {
@@ -1696,8 +1688,6 @@ func (doctor *PortDoctor) responseSchema() (map[string]any, error) {
 }
 
 func (doctor *PortDoctor) diagnose(ctx context.Context, message Handoff) (string, Handoff, error) {
-	activeAgent.Store(&doctor.name)
-	activeMessage.Store(&message)
 	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: doctor.name}); err != nil {
 		return "", Handoff{}, err
 	}
@@ -1735,22 +1725,23 @@ func (doctor *PortDoctor) diagnose(ctx context.Context, message Handoff) (string
 }
 
 type PortEditor struct {
+	config      *RuntimeConfig
 	name        string
 	description string
 	prompt      string
 	tools       []string
 }
 
-func NewPortEditor() *PortEditor {
+func NewPortEditor(config *RuntimeConfig) *PortEditor {
 	const name = "port-editor"
 	const description = `Repairs or creates the target vcpkg port, including manifests, portfiles, and patches. Returns verified file changes to Port Installer for retry.`
 	const prompt = `Fix the target port in the goal, using existing ports and repository guides as references.
 Use vcpkg create for new ports. Verify source provenance before changing SHA512. Use vcpkg hash on a downloaded archive.
-For patches, copy the .clean source into the configured scratch folder, edit it, and use git diff --output to create a patch in the target port.
-Keep original .clean sources intact. Verify the patch on a scratch copy with git apply. Bump port-version once when needed.
+Create patches from the relevant source tree and write them to the target port. Preserve retained source inputs and verify each patch with git apply.
+Bump port-version once when needed.
 After a verified change, return the original failed spec, triplet, changed paths and remaining requests to Port Installer.`
 	tools := []string{"view", "glob", "rg", "execute_tool", "edit", "create", "apply_patch", "web_fetch"}
-	return &PortEditor{name: name, description: description, prompt: prompt, tools: tools}
+	return &PortEditor{config: config, name: name, description: description, prompt: prompt, tools: tools}
 }
 
 func (editor *PortEditor) definition() copilot.CustomAgentConfig {
@@ -1768,7 +1759,7 @@ func (editor *PortEditor) Run(ctx context.Context, input <-chan Handoff, retries
 			message = received
 		}
 
-		_, next, err := editor.repair(ctx, message)
+		next, err := editor.repair(ctx, message)
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", editor.name, err)
 			return
@@ -1783,56 +1774,48 @@ func (editor *PortEditor) Run(ctx context.Context, input <-chan Handoff, retries
 }
 
 func (editor *PortEditor) responseSchema() (map[string]any, error) {
-	return structuredResponseSchema(map[string]any{"port-installer": Handoff{}})
+	return responseSchema(Handoff{})
 }
 
-func (editor *PortEditor) repair(ctx context.Context, message Handoff) (string, Handoff, error) {
-	activeAgent.Store(&editor.name)
-	activeMessage.Store(&message)
+func (editor *PortEditor) repair(ctx context.Context, message Handoff) (Handoff, error) {
 	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: editor.name}); err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
 	schema, err := editor.responseSchema()
 	if err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(editor.name), ResponseSchema: schema})
 	if err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
-	response, err := decodeStructuredResponse(content)
-	if err != nil {
-		return "", Handoff{}, err
+	var next Handoff
+	if err := json.Unmarshal([]byte(content), &next); err != nil {
+		return Handoff{}, fmt.Errorf("decode structured response: %w", err)
 	}
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
-	for edge, raw := range response {
-		var next Handoff
-		if err := json.Unmarshal(raw, &next); err != nil {
-			return "", Handoff{}, err
-		}
-		if err := next.validate(); err != nil {
-			return "", Handoff{}, err
-		}
-		next.Session = message.Session
-		return edge, next, nil
+	if err := next.validate(); err != nil {
+		return Handoff{}, err
 	}
-	return "", Handoff{}, errors.New("Port Editor returned without a route")
+	next.Session = message.Session
+	return next, nil
 }
 
 type TripletEditor struct {
+	config      *RuntimeConfig
 	name        string
 	description string
 	prompt      string
 	tools       []string
 }
 
-func NewTripletEditor() *TripletEditor {
+func NewTripletEditor(config *RuntimeConfig) *TripletEditor {
 	const name = "triplet-editor"
 	const description = `Evaluates and edits the target vcpkg triplet using host facts and official guidance. Returns affected ports to Planner for ABI-aware reinstallation.`
 	const prompt = `Read the triplet in the goal and official vcpkg documentation.
@@ -1840,7 +1823,7 @@ Edit its writable overlay copy. Request host facts from Environment Detector whe
 Evaluate ABI consequences. After editing, return every affected requested port to Planner for reinstallation, preserving features.
 When available facts and permissions support a blocker, return its evidence to Planner.`
 	tools := []string{"view", "glob", "rg", "execute_tool", "edit", "create", "apply_patch", "web_fetch", "mcp:microsoft-learn-microsoft_docs_search", "mcp:microsoft-learn-microsoft_docs_fetch"}
-	return &TripletEditor{name: name, description: description, prompt: prompt, tools: tools}
+	return &TripletEditor{config: config, name: name, description: description, prompt: prompt, tools: tools}
 }
 
 func (editor *TripletEditor) definition() copilot.CustomAgentConfig {
@@ -1891,8 +1874,6 @@ func (editor *TripletEditor) responseSchema() (map[string]any, error) {
 }
 
 func (editor *TripletEditor) edit(ctx context.Context, message Handoff) (string, Handoff, error) {
-	activeAgent.Store(&editor.name)
-	activeMessage.Store(&message)
 	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: editor.name}); err != nil {
 		return "", Handoff{}, err
 	}
@@ -1930,13 +1911,14 @@ func (editor *TripletEditor) edit(ctx context.Context, message Handoff) (string,
 }
 
 type BaselineUpdater struct {
+	config      *RuntimeConfig
 	name        string
 	description string
 	prompt      string
 	tools       []string
 }
 
-func NewBaselineUpdater() *BaselineUpdater {
+func NewBaselineUpdater(config *RuntimeConfig) *BaselineUpdater {
 	const name = "baseline-updater"
 	const description = `Formats verified registry port changes and updates their version records. Creates the authorized local commit pair per port and reports the evidence to Planner.`
 	const prompt = `Update registry baselines after verified installs.
@@ -1947,7 +1929,7 @@ Stage the requested port and its version files. Preserve existing user changes a
 Every commit message must contain the required Co-authored-by trailer from the initialized facts.
 Then return the commit hashes and verification evidence to Planner.`
 	tools := []string{"view", "glob", "rg", "execute_tool"}
-	return &BaselineUpdater{name: name, description: description, prompt: prompt, tools: tools}
+	return &BaselineUpdater{config: config, name: name, description: description, prompt: prompt, tools: tools}
 }
 
 func (updater *BaselineUpdater) definition() copilot.CustomAgentConfig {
@@ -1965,7 +1947,7 @@ func (updater *BaselineUpdater) Run(ctx context.Context, input <-chan Handoff, r
 			message = received
 		}
 
-		_, next, err := updater.update(ctx, message)
+		next, err := updater.update(ctx, message)
 		if err != nil {
 			errorsOut <- fmt.Errorf("%s: %w", updater.name, err)
 			return
@@ -1980,70 +1962,67 @@ func (updater *BaselineUpdater) Run(ctx context.Context, input <-chan Handoff, r
 }
 
 func (updater *BaselineUpdater) responseSchema() (map[string]any, error) {
-	return structuredResponseSchema(map[string]any{"planner": Handoff{}})
+	return responseSchema(Handoff{})
 }
 
-func (updater *BaselineUpdater) update(ctx context.Context, message Handoff) (string, Handoff, error) {
-	activeAgent.Store(&updater.name)
-	activeMessage.Store(&message)
+func (updater *BaselineUpdater) update(ctx context.Context, message Handoff) (Handoff, error) {
 	if _, err := message.Session.RPC.Agent.Select(ctx, &rpc.AgentSelectRequest{Name: updater.name}); err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
 	data, err := json.Marshal(message)
 	if err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
 	schema, err := updater.responseSchema()
 	if err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
 	content, err := receiveModelResponse(ctx, message.Session, copilot.MessageOptions{Prompt: string(data), Source: copilot.MessageSourceAgent(updater.name), ResponseSchema: schema})
 	if err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
-	response, err := decodeStructuredResponse(content)
-	if err != nil {
-		return "", Handoff{}, err
+	var next Handoff
+	if err := json.Unmarshal([]byte(content), &next); err != nil {
+		return Handoff{}, fmt.Errorf("decode structured response: %w", err)
 	}
 	if _, err := message.Session.RPC.History.Compact(ctx, &rpc.SessionHistoryCompactRequest{}); err != nil {
-		return "", Handoff{}, err
+		return Handoff{}, err
 	}
-	for edge, raw := range response {
-		var next Handoff
-		if err := json.Unmarshal(raw, &next); err != nil {
-			return "", Handoff{}, err
-		}
-		if err := next.validate(); err != nil {
-			return "", Handoff{}, err
-		}
-		next.Session = message.Session
-		return edge, next, nil
+	if err := next.validate(); err != nil {
+		return Handoff{}, err
 	}
-	return "", Handoff{}, errors.New("Baseline Updater returned without a route")
-}
-
-var agentDefinitions = []copilot.CustomAgentConfig{
-	NewPlanner().definition(),
-	NewEnvironmentDetector().definition(),
-	NewPortInstaller().definition(),
-	NewPortDoctor().definition(),
-	NewPortEditor().definition(),
-	NewTripletEditor().definition(),
-	NewBaselineUpdater().definition(),
+	next.Session = message.Session
+	return next, nil
 }
 
 type commandParams struct {
+	Agent     string   `json:"agent" jsonschema:"Selected custom agent name."`
 	Tool      string   `json:"tool"`
 	Args      []string `json:"args"`
 	Directory string   `json:"directory,omitempty"`
+	Ports     []string `json:"ports" jsonschema:"Exact port specs from the received handoff; use an empty array when none apply."`
+	Triplet   string   `json:"triplet" jsonschema:"Triplet from the received handoff; use an empty string when none applies."`
 }
 type commandResult struct {
 	ExitCode int    `json:"exitCode"`
 	Log      string `json:"log"`
 }
 
-func executeTool(config *RuntimeConfig, role string, message Handoff, params commandParams, ctx context.Context) (commandResult, error) {
-	directory, err := params.validate(config, role, message)
+var executeTool = copilot.DefineTool("execute_tool", "Run a registered CLI with an argument array. Returns exitCode and the path of its unmodified output log. Configured vcpkg roots are added automatically.", handleExecuteTool)
+
+func handleExecuteTool(params commandParams, invocation copilot.ToolInvocation) (commandResult, error) {
+	if configuration == nil {
+		return commandResult{}, errors.New("runtime configuration is unavailable")
+	}
+	ctx := invocation.TraceContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return executeCommand(configuration, params, ctx)
+}
+
+func executeCommand(config *RuntimeConfig, params commandParams, ctx context.Context) (commandResult, error) {
+	directory, err := params.validate(config)
 	if err != nil {
 		return commandResult{}, err
 	}
@@ -2067,7 +2046,7 @@ func executeTool(config *RuntimeConfig, role string, message Handoff, params com
 		command.Env = os.Environ()
 	}
 	command.Stdout, command.Stderr = writer, writer
-	slog.Info("command", "agent", role, "tool", params.Tool, "log", file.Name())
+	slog.Info("command", "agent", params.Agent, "tool", params.Tool, "log", file.Name())
 	err = command.Run()
 	result := commandResult{ExitCode: -1, Log: file.Name()}
 	if command.ProcessState != nil {
@@ -2079,16 +2058,15 @@ func executeTool(config *RuntimeConfig, role string, message Handoff, params com
 	}
 	return result, err
 }
-func writePaths(config *RuntimeConfig, role string, message Handoff) []string {
+func writePaths(config *RuntimeConfig, params commandParams) []string {
 	if config.DryRun {
 		return nil
 	}
 	var roots []string
-	switch role {
+	switch params.Agent {
 	case "port-editor":
-		roots = append(roots, config.Scratch)
-		if len(message.Ports) == 1 {
-			port := strings.SplitN(message.Ports[0], "[", 2)[0]
+		if len(params.Ports) == 1 {
+			port := strings.SplitN(params.Ports[0], "[", 2)[0]
 			if validName(port) && config.allowed("ports") && config.Scenario == "registry" {
 				roots = append(roots, filepath.Join(config.Workspace, "ports", port))
 			}
@@ -2102,16 +2080,16 @@ func writePaths(config *RuntimeConfig, role string, message Handoff) []string {
 			roots = append(roots, filepath.Join(config.ManifestRoot, "vcpkg.json"), filepath.Join(config.ManifestRoot, "vcpkg-configuration.json"))
 		}
 	case "triplet-editor":
-		if validName(message.Triplet) && (config.allowed("triplets") || config.allowed("overlays")) {
+		if validName(params.Triplet) && (config.allowed("triplets") || config.allowed("overlays")) {
 			for _, overlay := range config.OverlayTriplets {
-				roots = append(roots, filepath.Join(overlay, message.Triplet+".cmake"))
+				roots = append(roots, filepath.Join(overlay, params.Triplet+".cmake"))
 			}
 		}
 	case "baseline-updater":
 		if config.Scenario != "registry" {
 			return nil
 		}
-		for _, port := range message.Ports {
+		for _, port := range params.Ports {
 			if !validName(port) {
 				continue
 			}
@@ -2122,7 +2100,7 @@ func writePaths(config *RuntimeConfig, role string, message Handoff) []string {
 				roots = append(roots, filepath.Join(config.Workspace, "versions", port[:1]+"-", port+".json"))
 			}
 		}
-		if config.allowed("versions") && len(message.Ports) > 0 {
+		if config.allowed("versions") && len(params.Ports) > 0 {
 			roots = append(roots, filepath.Join(config.Workspace, "versions", "baseline.json"))
 		}
 	}
@@ -2139,23 +2117,23 @@ func validName(name string) bool {
 	}
 	return true
 }
-func (params commandParams) validate(config *RuntimeConfig, role string, message Handoff) (string, error) {
+func (params commandParams) validate(config *RuntimeConfig) (string, error) {
 	directory, err := params.validateInput(config)
 	if err != nil {
 		return "", err
 	}
-	err = fmt.Errorf("%s cannot run %s %s", role, params.Tool, params.Args[0])
+	err = fmt.Errorf("%s cannot run %s %s", params.Agent, params.Tool, params.Args[0])
 	switch params.Tool {
 	case "vcpkg":
-		err = params.validateVcpkg(config, role, message)
+		err = params.validateVcpkg(config)
 	case "git":
-		err = params.validateGit(config, role, message, directory)
+		err = params.validateGit(config, directory)
 	case "gh":
-		if (role == "port-doctor" || role == "port-editor" || role == "environment-detector") && isReadOnlyGH(params.Args) {
+		if (params.Agent == "port-doctor" || params.Agent == "port-editor" || params.Agent == "environment-detector") && isReadOnlyGH(params.Args) {
 			return directory, nil
 		}
 	default:
-		if role == "environment-detector" && len(params.Args) == 1 && (params.Args[0] == "--version" || params.Args[0] == "--help") {
+		if params.Agent == "environment-detector" && len(params.Args) == 1 && (params.Args[0] == "--version" || params.Args[0] == "--help") {
 			return directory, nil
 		}
 	}
@@ -2166,8 +2144,8 @@ func (params commandParams) validate(config *RuntimeConfig, role string, message
 }
 
 func (params commandParams) validateInput(config *RuntimeConfig) (string, error) {
-	if config.Tools[params.Tool] == "" || len(params.Args) == 0 {
-		return "", errors.New("registered tool and arguments are required")
+	if !slices.Contains([]string{"planner", "environment-detector", "port-installer", "port-doctor", "port-editor", "triplet-editor", "baseline-updater"}, params.Agent) || config.Tools[params.Tool] == "" || len(params.Args) == 0 {
+		return "", errors.New("registered agent, tool and arguments are required")
 	}
 	directory := params.Directory
 	if directory == "" {
@@ -2193,12 +2171,12 @@ func (params commandParams) validateInput(config *RuntimeConfig) (string, error)
 	return directory, nil
 }
 
-func (params commandParams) validateVcpkg(config *RuntimeConfig, role string, message Handoff) error {
+func (params commandParams) validateVcpkg(config *RuntimeConfig) error {
 	subcommand := params.Args[0]
 	if slices.Contains([]string{"help", "version", "--version", "z-print-config", "list", "search", "depend-info", "x-package-info"}, subcommand) {
 		return nil
 	}
-	switch role {
+	switch params.Agent {
 	case "environment-detector":
 		if subcommand == "x-set-installed" && slices.Contains(params.Args, "--dry-run") {
 			return nil
@@ -2214,30 +2192,30 @@ func (params commandParams) validateVcpkg(config *RuntimeConfig, role string, me
 		if subcommand == "hash" && len(params.Args) > 1 && insideAny(params.Args[1], configReadRoots(config)) {
 			return nil
 		}
-		if subcommand == "create" && len(params.Args) >= 3 && len(message.Ports) == 1 && params.Args[1] == message.Ports[0] && allowURL(params.Args[2], []string{"*"}) {
-			if insideAny(filepath.Join(config.Workspace, "ports", params.Args[1]), writePaths(config, role, message)) {
+		if subcommand == "create" && len(params.Args) >= 3 && len(params.Ports) == 1 && params.Args[1] == params.Ports[0] && allowURL(params.Args[2], []string{"*"}) {
+			if insideAny(filepath.Join(config.Workspace, "ports", params.Args[1]), writePaths(config, params)) {
 				return nil
 			}
 		}
 	case "baseline-updater":
-		if subcommand == "format-manifest" && len(params.Args) == 2 && insideAny(params.Args[1], writePaths(config, role, message)) {
+		if subcommand == "format-manifest" && len(params.Args) == 2 && insideAny(params.Args[1], writePaths(config, params)) {
 			return nil
 		}
-		if subcommand == "x-add-version" && len(params.Args) > 1 && slices.Contains(message.Ports, params.Args[1]) && config.allowed("versions") {
+		if subcommand == "x-add-version" && len(params.Args) > 1 && slices.Contains(params.Ports, params.Args[1]) && config.allowed("versions") {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s cannot run vcpkg %s", role, subcommand)
+	return fmt.Errorf("%s cannot run vcpkg %s", params.Agent, subcommand)
 }
 
-func (params commandParams) validateGit(config *RuntimeConfig, role string, message Handoff, directory string) error {
+func (params commandParams) validateGit(config *RuntimeConfig, directory string) error {
 	subcommand := params.Args[0]
 	if slices.Contains([]string{"status", "log", "show", "diff", "rev-parse", "ls-files", "cat-file", "diff-tree", "merge-base"}, subcommand) {
 		for index, arg := range params.Args {
-			if arg == "--output" && (index+1 == len(params.Args) || !insideAny(params.Args[index+1], writePaths(config, role, message))) {
+			if arg == "--output" && (index+1 == len(params.Args) || !insideAny(params.Args[index+1], writePaths(config, params))) {
 				return errors.New("git output path is not writable")
 			}
-			if strings.HasPrefix(arg, "--output=") && !insideAny(strings.TrimPrefix(arg, "--output="), writePaths(config, role, message)) {
+			if strings.HasPrefix(arg, "--output=") && !insideAny(strings.TrimPrefix(arg, "--output="), writePaths(config, params)) {
 				return errors.New("git output path is not writable")
 			}
 			if arg == "--ext-diff" || strings.HasPrefix(arg, "--textconv") {
@@ -2246,17 +2224,23 @@ func (params commandParams) validateGit(config *RuntimeConfig, role string, mess
 		}
 		return nil
 	}
-	if role == "port-editor" && insideAny(directory, []string{config.Scratch}) && slices.Contains([]string{"init", "add", "commit", "apply"}, subcommand) {
-		return nil
+	if params.Agent == "port-editor" && subcommand == "apply" && len(params.Args) == 3 && params.Args[1] == "--check" && insideAny(directory, configReadRoots(config)) {
+		patch := params.Args[2]
+		if !filepath.IsAbs(patch) {
+			patch = filepath.Join(directory, patch)
+		}
+		if insideAny(patch, writePaths(config, params)) {
+			return nil
+		}
 	}
-	if role == "baseline-updater" && config.allowed("commit") && samePath(directory, config.Workspace) {
+	if params.Agent == "baseline-updater" && config.allowed("commit") && samePath(directory, config.Workspace) {
 		if subcommand == "add" && len(params.Args) > 2 && params.Args[1] == "--" {
 			for _, path := range params.Args[2:] {
 				absolute := path
 				if !filepath.IsAbs(absolute) {
 					absolute = filepath.Join(directory, path)
 				}
-				if !insideAny(absolute, writePaths(config, role, message)) {
+				if !insideAny(absolute, writePaths(config, params)) {
 					return errors.New("git add target is outside the requested files")
 				}
 				for _, dirty := range config.InitialDirty {
@@ -2274,14 +2258,14 @@ func (params commandParams) validateGit(config *RuntimeConfig, role string, mess
 			}
 			for _, path := range bytes.Split(bytes.TrimSuffix(staged, []byte{0}), []byte{0}) {
 				absolute := filepath.Join(directory, string(path))
-				if !insideAny(absolute, writePaths(config, role, message)) || containsPath(config.InitialDirty, absolute) {
+				if !insideAny(absolute, writePaths(config, params)) || containsPath(config.InitialDirty, absolute) {
 					return errors.New("index contains files outside this verified change")
 				}
 			}
 			return nil
 		}
 	}
-	return fmt.Errorf("%s cannot run git %s", role, subcommand)
+	return fmt.Errorf("%s cannot run git %s", params.Agent, subcommand)
 }
 
 func (config *RuntimeConfig) redactToolResult(input copilot.PostToolUseHookInput, _ copilot.HookInvocation) (*copilot.PostToolUseHookOutput, error) {
@@ -2292,61 +2276,13 @@ func (config *RuntimeConfig) redactToolResult(input copilot.PostToolUseHookInput
 	return &copilot.PostToolUseHookOutput{ModifiedResult: redacted}, nil
 }
 
-// Manual SDK permissions wait for the host callback, which enforces initialized access boundaries.
-func (config *RuntimeConfig) authorize(request copilot.PermissionRequest, _ copilot.PermissionInvocation) (rpc.PermissionDecision, error) {
-	role, message := activeAgent.Load(), activeMessage.Load()
-	if role == nil || message == nil {
-		return &rpc.PermissionDecisionReject{}, nil
-	}
-	return config.authorizeRequest(*role, *message, request), nil
-}
-
-func (config *RuntimeConfig) authorizeRequest(role string, message Handoff, request copilot.PermissionRequest) rpc.PermissionDecision {
-	approve := &rpc.PermissionDecisionApproveOnce{}
-	reject := &rpc.PermissionDecisionReject{}
-	switch request := request.(type) {
-	case rpc.PermissionRequestRead:
-		return config.authorizeRequest(role, message, &request)
-	case rpc.PermissionRequestWrite:
-		return config.authorizeRequest(role, message, &request)
-	case rpc.PermissionRequestCustomTool:
-		return config.authorizeRequest(role, message, &request)
-	case rpc.PermissionRequestURL:
-		return config.authorizeRequest(role, message, &request)
-	case rpc.PermissionRequestMCP:
-		return config.authorizeRequest(role, message, &request)
-	case *rpc.PermissionRequestRead:
-		if insideAny(request.Path, configReadRoots(config)) {
-			return approve
-		}
-	case *rpc.PermissionRequestWrite:
-		if insideAny(request.FileName, writePaths(config, role, message)) {
-			return approve
-		}
-	case *rpc.PermissionRequestCustomTool:
-		for _, agent := range agentDefinitions {
-			if agent.Name == role && slices.Contains(agent.Tools, request.ToolName) {
-				return approve
-			}
-		}
-	case *rpc.PermissionRequestURL:
-		if (role == "port-doctor" || role == "port-editor" || role == "triplet-editor") && allowURL(request.URL, []string{"*"}) {
-			return approve
-		}
-	case *rpc.PermissionRequestMCP:
-		if request.ServerName == microsoftLearnMCPName && request.ReadOnly && (role == "port-doctor" || role == "triplet-editor") {
-			return approve
-		}
-	}
-	return reject
-}
-func sessionOptions(config *RuntimeConfig, options Options) *copilot.CreateSessionOptions {
+func sessionOptions(config *RuntimeConfig, options Options, definitions []copilot.CustomAgentConfig) *copilot.CreateSessionOptions {
 	var available []string
-	for _, agent := range agentDefinitions {
+	for _, agent := range definitions {
 		available = append(available, agent.Tools...)
 	}
-	facts, _ := json.Marshal(map[string]any{"scenario": config.Scenario, "workspace": config.Workspace, "manifestRoot": config.ManifestRoot, "roots": config.Roots, "overlayPorts": config.OverlayPorts, "overlayTriplets": config.OverlayTriplets, "tools": config.Tools, "variables": config.Variables, "warnings": config.Warnings, "blockers": config.Blockers, "writePermissions": config.WriteScopes, "scratch": config.Scratch, "logDirectory": config.LogDirectory, "coauthorTrailer": coauthorTrailer, "maxPortCycles": options.MaxPortCycles, "maxTripletEdits": options.MaxTripletEdits, "userRequest": options.Prompt})
-	return &copilot.CreateSessionOptions{ClientName: "vcpkg-agents", Model: options.Model, WorkingDirectory: config.Workspace, EnableConfigDiscovery: copilot.Bool(false), Filesystem: copilot.CreateSessionFilesystemOptions{TrustWorkingDirectory: copilot.WorkingDirectoryTrustSession, AdditionalDirectories: configReadRoots(config)}, Instructions: copilot.CreateSessionInstructionOptions{OnDemandDiscovery: copilot.Bool(false), SkipCustomInstructions: copilot.Bool(true)}, Hooks: copilot.SessionHookOptions{EnableRepositoryHooks: copilot.Bool(false), Handlers: &copilot.SessionHooks{OnPostToolUse: config.redactToolResult}}, Git: copilot.SessionGitOptions{EnableHostGitOperations: copilot.Bool(false), CoauthorEnabled: copilot.Bool(false)}, Skills: copilot.SessionSkillOptions{Enabled: copilot.Bool(false), IncludedBuiltinSkills: []string{}}, Agents: copilot.SessionAgentOptions{Definitions: agentDefinitions, Selected: "planner", LocalDiscoveryOnly: copilot.Bool(true), IncludedBuiltinAgents: []string{}}, Tools: copilot.SessionToolOptions{AvailableTools: uniqueStrings(available)}, Permissions: copilot.SessionPermissionOptions{Mode: rpc.PermissionModeManual, OnRequest: config.authorize}, MCP: copilot.SessionMCPOptions{Servers: map[string]copilot.MCPServerConfig{microsoftLearnMCPName: copilot.MCPHTTPServerConfig{URL: "https://learn.microsoft.com/api/mcp", Tools: []string{"microsoft_docs_search", "microsoft_docs_fetch"}}}}, SystemMessage: &copilot.SystemMessageConfig{Mode: "append", Content: sharedInstructions + "\nInitialized facts:\n" + redactText(string(facts), config.SecretValues)}}
+	facts, _ := json.Marshal(map[string]any{"scenario": config.Scenario, "workspace": config.Workspace, "manifestRoot": config.ManifestRoot, "roots": config.Roots, "overlayPorts": config.OverlayPorts, "overlayTriplets": config.OverlayTriplets, "tools": config.Tools, "variables": config.Variables, "warnings": config.Warnings, "blockers": config.Blockers, "writePermissions": config.WriteScopes, "logDirectory": config.LogDirectory, "coauthorTrailer": coauthorTrailer, "maxPortCycles": options.MaxPortCycles, "maxTripletEdits": options.MaxTripletEdits, "userRequest": options.Prompt})
+	return &copilot.CreateSessionOptions{ClientName: "vcpkg-agents", Model: options.Model, WorkingDirectory: config.Workspace, EnableConfigDiscovery: copilot.Bool(false), Filesystem: copilot.CreateSessionFilesystemOptions{TrustWorkingDirectory: copilot.WorkingDirectoryTrustSession, AdditionalDirectories: configReadRoots(config)}, Instructions: copilot.CreateSessionInstructionOptions{OnDemandDiscovery: copilot.Bool(false), SkipCustomInstructions: copilot.Bool(true)}, Hooks: copilot.SessionHookOptions{EnableRepositoryHooks: copilot.Bool(false), Handlers: &copilot.SessionHooks{OnPostToolUse: config.redactToolResult}}, Git: copilot.SessionGitOptions{EnableHostGitOperations: copilot.Bool(false), CoauthorEnabled: copilot.Bool(false)}, Skills: copilot.SessionSkillOptions{Enabled: copilot.Bool(false), IncludedBuiltinSkills: []string{}}, Agents: copilot.SessionAgentOptions{Definitions: definitions, Selected: "planner", LocalDiscoveryOnly: copilot.Bool(true), IncludedBuiltinAgents: []string{}}, Tools: copilot.SessionToolOptions{Definitions: []copilot.Tool{executeTool}, AvailableTools: uniqueStrings(available)}, Permissions: copilot.SessionPermissionOptions{Mode: rpc.PermissionModeAssisted}, MCP: copilot.SessionMCPOptions{Servers: map[string]copilot.MCPServerConfig{microsoftLearnMCPName: copilot.MCPHTTPServerConfig{URL: "https://learn.microsoft.com/api/mcp", Tools: []string{"microsoft_docs_search", "microsoft_docs_fetch"}}}}, SystemMessage: &copilot.SystemMessageConfig{Mode: "append", Content: sharedInstructions + "\nInitialized facts:\n" + redactText(string(facts), config.SecretValues)}}
 }
 
 func main() {
@@ -2355,9 +2291,16 @@ func main() {
 
 func runVcpkgAgentTeam() int {
 	config := configuration
-	defer config.Cleanup()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	planner := NewPlanner(config)
+	detector := NewEnvironmentDetector(config)
+	installer := NewPortInstaller(config)
+	doctor := NewPortDoctor(config)
+	editor := NewPortEditor(config)
+	triplet := NewTripletEditor(config)
+	baseline := NewBaselineUpdater(config)
+	definitions := []copilot.CustomAgentConfig{planner.definition(), detector.definition(), installer.definition(), doctor.definition(), editor.definition(), triplet.definition(), baseline.definition()}
 	runtimePath := ""
 	if os.Getenv("COPILOT_CLI_PATH") != "" {
 		runtimePath = config.Tools["copilot"]
@@ -2368,7 +2311,7 @@ func runVcpkgAgentTeam() int {
 		return 1
 	}
 	defer client.Stop()
-	session, err := client.CreateSession(ctx, sessionOptions(config, startup))
+	session, err := client.CreateSession(ctx, sessionOptions(config, startup, definitions))
 	if err != nil {
 		slog.Error("create session", "error", err)
 		return 1
@@ -2392,24 +2335,6 @@ func runVcpkgAgentTeam() int {
 	baselineReports := make(chan Handoff)
 	final := make(chan FinalReport)
 	errorsOut := make(chan error, 7)
-	planner := NewPlanner()
-	detector := NewEnvironmentDetector()
-	installer := NewPortInstaller()
-	doctor := NewPortDoctor()
-	editor := NewPortEditor()
-	triplet := NewTripletEditor()
-	baseline := NewBaselineUpdater()
-	tools := copilot.DefineTool("execute_tool", "Run a registered CLI with argument array. Returns exitCode and the path of its unmodified output log. Configured vcpkg roots are added automatically.", func(params commandParams, _ copilot.ToolInvocation) (commandResult, error) {
-		role, message := activeAgent.Load(), activeMessage.Load()
-		if role == nil || message == nil {
-			return commandResult{}, errors.New("active agent required")
-		}
-		return executeTool(config, *role, *message, params, ctx)
-	})
-	if err := session.SetTools(ctx, []copilot.Tool{tools}); err != nil {
-		slog.Error("register tools", "error", err)
-		return 1
-	}
 	var wait sync.WaitGroup
 	wait.Add(7)
 	go planner.Run(ctx, userRequests, environmentReports, installReports, blockers, reinstalls, baselineReports,

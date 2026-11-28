@@ -407,7 +407,7 @@ As any user, I want clear reports of conditions the team cannot fix, so that I k
 |----|-------------|--------|
 | FR-PE-1 | MAY read other ports for reference. | §Port Editor |
 | FR-PE-2 | MUST edit `portfile.cmake`, `vcpkg.json`, and other files only inside the target port folder. | §Port Doctor -> Port Editor |
-| FR-PE-3 | MUST create patches from the current buildtrees. **Gap-fill G-9:** from a scratch copy of the `.clean` folder. | §Port Editor; §Port Doctor -> Port Editor |
+| FR-PE-3 | MUST create patches from the current buildtrees, write them inside the target port, preserve retained source inputs, and verify them with `git apply --check`. | §Port Editor; §Port Doctor -> Port Editor |
 | FR-PE-4 | MUST create new ports with `vcpkg create`, then improve the template. | §Port Editor |
 | FR-PE-5 | MUST update `version` and `port-version`. MUST leave them if they were already changed. | §Port Doctor -> Port Editor |
 | FR-PE-6 | MAY use web search for project details, releases, source archives, and the build system. | §Port Editor |
@@ -444,7 +444,7 @@ As any user, I want clear reports of conditions the team cannot fix, so that I k
 | NFR-2 | Long installs: no member timeout may end an install before the install budget. | §Port Installer |
 | NFR-3 | Context: each handoff message MUST be self-contained (goal, evidence, paths), so that compaction loses nothing the next member needs. | Q&A "Context compaction?" |
 | NFR-4 | Logging: structured `log/slog` output with the member name. INFO by default, DEBUG with `--verbose`. Log the scenario evidence, every handoff, every tool call, and session usage. | §Workspace Scenarios; draft style |
-| NFR-5 | Safety: permission handlers deny by default. Hooks validate tool arguments. Read-only members get read-only command subsets. | §Agent Team Members |
+| NFR-5 | Safety: SDK assisted permissions govern built-in tools. The custom command tool validates structured arguments and agent-specific command subsets. Read-only members get read-only command subsets. | §Agent Team Members; Research §5 |
 | NFR-6 | Secrets (Gap-fill G-13): vcpkg child processes keep the variables vcpkg reads, because binary caching needs credentials. Secrets vcpkg does not read are removed from them. Model-visible output is redacted. vcpkg never runs with `--debug` or `--debug-env`. | Research §4.6, §4.7 |
 | NFR-7 | Cache: the team MUST NOT disable binary caching to work around a failure. It SHOULD limit `--editable`. | §Design Policy |
 | NFR-8 | Portability: Windows, Linux, macOS. Native, current shells (PowerShell, Bash, Zsh). | §Tools |
@@ -472,7 +472,7 @@ As any user, I want clear reports of conditions the team cannot fix, so that I k
 | G-6 | How the "user instruction" for write access reaches the team. | CLI flags in `init`; the prompt narrows only. | Gap-fill, pending |
 | G-7 | Manifest install request and the owner of `vcpkg.json` edits. | `triplet + features[]`; Port Editor owns manifest edits. | Gap-fill, pending |
 | G-8 | Doctor routing in the manifest scenario conflicts with "CAN EDIT overlay folders". | Route by write permission of the fix target. | Gap-fill, pending |
-| G-9 | `.clean` is re-extracted on every build; the Port Editor writes only the port folder. | Scratch copy, diff into a new patch, delete the scratch. Feasibility verified (Research §8.9). | Gap-fill, pending |
+| G-9 | `.clean` is re-extracted on every build; the Port Editor writes only the port folder. | Read the retained source tree, create the patch in the target port, and verify it with `git apply --check`. Research §8.9 remains historical feasibility evidence. | Resolved by the runtime path policy |
 | G-10 | No limits on the port cycle and the triplet path. | 3 cycles per port; 1 edit per triplet per run; ledger. | Gap-fill, pending |
 | G-11 | "Stacks" requests: last-in-first-out or arrival order? | Arrival order; retries first. | Gap-fill |
 | G-12 | `vcpkg remove` before install in manifest mode. | Not used; vcpkg rejects it and reconciles (Research §8.4). | Gap-fill, verified |

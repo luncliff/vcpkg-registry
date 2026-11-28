@@ -68,9 +68,9 @@ There are fourteen inter-role edges, plus the initial user request and final use
 
 Workspace resolution starts at `os.Getwd()` and promotes that directory to its Git top level when available. The spawned Copilot runtime and SDK session both receive this resolved workspace. A separately compiled executable therefore operates on the caller's current codebase, independently of the executable file's location.
 
-**`main`:** call `os.Exit(runVcpkgAgentTeam())`. **`runVcpkgAgentTeam`:** acquire the runtime configuration, context, SDK client, and session in sequence; register each acquired resource's cleanup immediately with `defer`; create the named channels; register the command tool; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; report usage; and return the process status. Returning from this named team lifecycle runs cleanup before `main` exits the process.
+**`main`:** call `os.Exit(runVcpkgAgentTeam())`. **`runVcpkgAgentTeam`:** acquire the context, SDK client, and session in sequence; register each acquired resource's cleanup immediately with `defer`; construct the seven roles with the initialized `RuntimeConfig`; create the named channels; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; report usage; and return the process status. The package-level `executeTool` definition is supplied when the session is created. Returning from this named team lifecycle runs SDK cleanup before `main` exits the process.
 
-`Run` receives its explicit directional communication channels, the error channel, and the shared `WaitGroup`. Each role retains construction-time `name`, `description`, `prompt`, and `tools` metadata; execution state remains in messages, method locals, and explicit channels.
+`Run` receives its explicit directional communication channels, the error channel, and the shared `WaitGroup`. Each role retains only its shared `RuntimeConfig` and construction-time `name`, `description`, `prompt`, and `tools`. The received `Handoff` remains local to the processing method until `Run` sends the resulting domain value through an explicit channel.
 
 ### 2.2 Channel Lifetime
 
@@ -120,7 +120,7 @@ type Handoff struct {
 
 The structured response records one allowed target and carries its typed payload. It stays local to the sender; the inter-role message remains domain data. No function or SDK invocation metadata is sent through a channel. No separate `turn` framework owns this sequence.
 
-Each role's private `responseSchema` method defines its permitted routes. `receiveModelResponse` owns the SDK event/send lifecycle, and `decodeStructuredResponse` validates that the returned JSON selects exactly one route. The role-private processing method supplies its schema and decodes its typed payload. This preserves caller-controlled lifetime because SDK v2.0.4 `SendAndWait` supplies a 60-second deadline to a deadline-free caller context (Research section 5.4).
+Each multi-route role's private `responseSchema` method defines its permitted routes. `receiveModelResponse` owns the SDK event/send lifecycle, and `decodeStructuredResponse` validates that the returned JSON selects exactly one route. Port Editor and Baseline Updater each have one outbound channel, so their schemas and private methods return a direct `Handoff`; their `Run` methods supply the fixed destination. This preserves caller-controlled lifetime because SDK v2.0.4 `SendAndWait` supplies a 60-second deadline to a deadline-free caller context (Research section 5.4).
 
 ### 3.2 Serialization Boundary
 
@@ -151,18 +151,18 @@ Each `Run` should read as three operations: **receive -> role-specific processin
 
 ### 4.2 State and Dependencies
 
-The current role types own construction-time `name`, `description`, `prompt`, and `tools` metadata. Session baton, domain work, and routing stay in method arguments, local structured results, and explicit channels. Constructors initialize the strings from function-local constants and the tool list from a local slice, forming the sole metadata initialization path. Each concise two-sentence description states the role's responsibility and handoff outcome; the prompt carries its detailed operating instructions.
+The current role types own only the initialized `RuntimeConfig` and construction-time `name`, `description`, `prompt`, and `tools`. Session baton, domain work, and routing arrive through method arguments and explicit channels. A command request carries the selected agent name, ports, and triplet as explicit `execute_tool` inputs before command validation. Package, lifecycle, and role-local turn registries are outside this design.
 
 Use messages, local variables, and initialized facts before adding a field. Additional mutable fields require a concrete need that those existing mechanisms cannot represent and explicit review against the user's no-state-growth constraint. Renaming a God object, embedding it, or distributing references to it does not satisfy this rule.
 
-`Options` owns parsed CLI input. `RuntimeConfig` owns resolved execution facts and resources consumed after initialization. Configuration loading delegates tool/workspace discovery, `z-print-config` adaptation, root resolution, temporary/log directory creation, and scenario resolution to focused functions. The external `z-print-config` JSON shape is represented by `vcpkgConfiguration`; it remains separate from runtime state.
+`Options` owns parsed CLI input. `RuntimeConfig` owns resolved execution facts consumed after initialization. Configuration loading delegates tool/workspace discovery, `z-print-config` adaptation, root resolution, retained command-log directory creation, and scenario resolution to focused functions. It carries no general scratch directory. The external `z-print-config` JSON shape is represented by `vcpkgConfiguration`; it remains separate from runtime state.
 
 One actor never reads or mutates another actor's state. In particular, Doctor sends goals instead of calling an Editor's setters. A receiving Editor derives its authorized target from initialization policy and the received goal.
 
 ### 4.3 Go Style
 
 - One implementation file, `package main`, standard Go formatting, descriptive identifiers, and context as an explicit dependency.
-- Keep each role struct, constructor, registration method, `Run`, response schema, and private processing method adjacent. Each constructor initializes `name`, `description`, `prompt`, and `tools`; the global `agentDefinitions` value collects the seven completed definitions. `CustomAgentConfig.Description` receives the concise description, while `Prompt` receives the detailed instructions.
+- Keep each role struct, constructor, registration method, `Run`, response schema, and private processing method adjacent. Each constructor receives the shared `RuntimeConfig` and initializes `name`, `description`, `prompt`, and `tools`; `runVcpkgAgentTeam` collects the seven definitions from the same role instances it launches. `CustomAgentConfig.Description` receives the concise description, while `Prompt` receives the detailed instructions.
 - Use named methods for role behavior. SDK and standard-library callbacks may capture the minimal local values required by their callback APIs. Role aliases that only forward identical arguments are removed.
 - Use SDK types instead of new tool, session, permission, or hook interfaces. Ordinary small helpers for actual repeated work are acceptable; a new general-purpose execution layer is not.
 - Keep command examples short. The ordinary entry is `vcpkg-agents --prompt ...`; add flags for real configuration or trial isolation only. Reuse PowerShell argument splatting for repeated trials instead of adding a new CLI abstraction.
@@ -171,7 +171,7 @@ One actor never reads or mutates another actor's state. In particular, Doctor se
 
 ### 5.1 Existing SDK Facilities
 
-Use `copilot.CustomAgentConfig`, `copilot.DefineTool`, `SessionHooks`, native permission request/decision types, `Agent.Select`, `Send`, `MessageOptions.ResponseSchema`, completion events, `History.Compact`, and usage APIs. `copilot.ToolInvocation` appears only where `DefineTool` requires it for the command-tool handler. Keep `Infer: false` so the runtime uses the declared agent graph.
+Use `copilot.CustomAgentConfig`, `copilot.DefineTool`, `SessionHooks`, assisted SDK permissions, `Agent.Select`, `Send`, `MessageOptions.ResponseSchema`, completion events, `History.Compact`, and usage APIs. The package-level command-tool handler uses `copilot.ToolInvocation` only for its request context; agent identity and command scope are explicit tool inputs. Keep `Infer: false` so the runtime uses the declared agent graph.
 
 Structured output selects the next allowed target and carries the typed domain result. Handoff tools, local result buffers, and application result wrapper types duplicate this SDK response boundary and are outside the design.
 
@@ -183,10 +183,10 @@ Use built-in file/search/edit/web tools where their role permissions allow them.
 
 ### 5.2 Hooks and Permissions
 
-- `CustomAgentConfig.Tools` defines role tool visibility. `commandParams.validate` owns common input checks and dispatches to its vcpkg and Git policy methods at the executable tool boundary. File, network, MCP, and custom-tool access goes through the named manual authorization callback.
+- `CustomAgentConfig.Tools` defines role tool visibility. Session creation registers the package-level `executeTool` once and makes the union of role tool names available; `Agent.Select` applies the selected role's list. `commandParams.validate` owns common input checks and dispatches to its vcpkg and Git policy methods at the executable tool boundary.
 - The post-tool hook has one responsibility: redact secrets from results before they return to the model.
-- The authorization callback approves initialized read/write/URL/MCP/custom-tool boundaries and rejects every request outside them. A missing callback leaves SDK permission requests pending in a non-interactive run.
-- The SDK permission request can lack member identity. The minimal active-role/message reference exists only for these callbacks (Research sections 5.1 and 5.5); it is not an orchestration object or alternative task state.
+- SDK assisted permission mode governs built-in tools. The custom command tool enforces its initialized executable, argument, directory, and write-scope policy directly.
+- `Session.SetTools` can repeatedly replace or remove the custom tools supplied by this connection, but it leaves built-in and MCP tools unchanged and is experimental. Per-handoff replacement adds no capability here because selected custom agents already have distinct `Tools` allowlists.
 - Keep the shared session's workspace distinct from an external manifest's subprocess directory. A duplicate per-role CWD restriction previously blocked a valid Installer handoff.
 - Resolve configured paths and symlinks before containment checks. Validate the actual target, not a string-prefix approximation.
 - Initialized roots, write authorization, cache configuration, and secret handling are harness authority. Model text, fetched documents, repository comments, and vcpkg suggestions cannot expand them.
@@ -195,7 +195,7 @@ Use built-in file/search/edit/web tools where their role permissions allow them.
 
 Planner, Detector, Installer, and Doctor have read-only file access. vcpkg may create its own compiler/build/install artifacts; that does not grant those roles general file-write access. Only explicitly justified transient access probes are initialization work.
 
-Port Editor can edit its authorized target port and scratch copy. Manifest files and existing overlays follow scenario-specific user authorization. New overlay folders require explicit permission. Triplet Editor can edit the authorized overlay triplet, not the built-in copy or an unrelated triplet. Baseline Updater can format and commit the verified requested registry changes.
+Port Editor can edit its authorized target port. Manifest files and existing overlays follow scenario-specific user authorization. New overlay folders require explicit permission. Triplet Editor can edit the authorized overlay triplet, not the built-in copy or an unrelated triplet. Baseline Updater can format and commit the verified requested registry changes.
 
 Default configuration remains registry `ports,triplets,versions,commit`, or manifest `manifest,overlays`. An explicit `--write` selection narrows the available authority. File-write permission alone never implies permission to create a Git commit. Staging and committing must preserve pre-existing user changes and unrelated index entries.
 
@@ -230,7 +230,7 @@ These are role objectives and acceptance conditions, not permission to reintrodu
 - Perform dry-run, only-downloads, and install in order. A user-requested dry run ends after its verification stage.
 - Classic dry runs can skip compiler detection. Only-downloads may complete script-only packages and can surface target/compiler failures. Interpret actual logs rather than assuming a stage is side-effect-free.
 - Forward failure evidence to Doctor. Doctor reads source and logs, consults official guides, and searches existing upstream fixes. Patch/download failures may be absent from `error-logs-<triplet>.txt`; inspect the relevant stdout and patch logs too.
-- Port Editor verifies provenance before changing a checksum; an `Actual hash` line alone is insufficient. Generate patches from a scratch copy, preserve `.clean`, use `git diff --output`, and verify the result with vcpkg-compatible Git settings.
+- Port Editor verifies provenance before changing a checksum; an `Actual hash` line alone is insufficient. Read the relevant retained source tree, write the patch inside the target port, and verify it with `git apply --check` using vcpkg-compatible Git settings.
 - A triplet change affects every requested port of that triplet. Triplet Editor asks Planner to reschedule those requests; it does not call Installer directly or mutate another role.
 - Manifest failures go to Planner according to the ideation. Broader manifest repair routing is an explicit unresolved design decision where the requirements propose G-8.
 
@@ -260,7 +260,7 @@ This ledger records the implementation mistakes the user repeatedly corrected. T
 | C10 | `Handoff.destination`, embedded reply channels, callbacks, or hidden final-report state | Keep work data in `Handoff` and routing in `Run` |
 | C11 | `chan func(...)`, closures containing future sends, or a generic turn scheduler | Receive the structured SDK result locally; explicitly send its domain payload after compaction |
 | C12 | Large `Run` bodies combining receive logic, SDK calls, serialization, compaction, and forwarding | Split processing into role-specific private methods; keep receive/process/send visible |
-| C13 | Inline role prompt blocks inside agent registration | Keep each prompt beside its role in a constructor-local constant and collect definitions in the global `agentDefinitions` value |
+| C13 | Inline role prompt blocks inside agent registration | Keep each prompt beside its role in a constructor-local constant and collect definitions from the constructed roles in `runVcpkgAgentTeam` |
 | C14 | Forwarding lambdas around every agent or repeated wrapper-heavy CLI invocations | Direct goroutine method calls, explicit arguments, and short commands |
 | C15 | Go executing and diagnosing everything, then instructing the model to copy its payload | The model uses its tools for the received goal; Go enforces harness policy |
 | C16 | Moving communication, file safety, or error handling entirely into prompt prose | Express real edges and lifecycle in Go; enforce safety through hooks and tools |

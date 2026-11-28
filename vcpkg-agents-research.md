@@ -248,7 +248,7 @@ Live probe, 2026-11-28, SDK2 v2.0.4 with CLI 1.0.114, default model, 20 s, 3 pre
 |------|-------------|
 | `Agent.Select("alpha")`, then a turn | Event `subagent.selected`, then one `session.model_change`. Alpha called only `tool_alpha`. **The selected agent's tool allowlist is enforced.** |
 | `Agent.Select("beta")`, then a turn | Beta called only `tool_beta`. |
-| Hook and permission inputs | `PreToolUseHookInput.AgentID` and `AgentType` were empty. The permission request (`custom-tool`) had no member identity. **Go must track the active member.** |
+| Hook and permission inputs | `PreToolUseHookInput.AgentID` and `AgentType` were empty. The permission request (`custom-tool`) had no member identity. The selected custom agent's tool allowlist remains the SDK-supported role boundary; custom command parameters carry the role name explicitly. |
 | `History.Compact` with `Trigger: manual` and `CustomInstructions` | `success=true`, 7 messages removed, 1602-character summary, about 6 s. `session.compaction_start` and `session.compaction_complete` events. |
 | `Agent.GetCurrent` after compaction | Still `beta`: **selection survives compaction.** |
 | Turn after compaction, no tools | Beta answered with both members' tokens: **shared history survives compaction.** |
@@ -259,6 +259,8 @@ Live probe, 2026-11-28, SDK2 v2.0.4 with CLI 1.0.114, default model, 20 s, 3 pre
 
 - `Session` methods are safe for concurrent use, but the runtime serializes turns: the default `MessageOptions.Mode` is `enqueue`. The docs state there is no session locking and "concurrent access to same session is undefined" (`docs/features/session-persistence.md:725-735`). The team must hold the baton itself.
 - Three ways to switch a member: `Agent.Select`/`Deselect` with per-agent configuration (experimental; no SDK test, verified live in §5.1); live reconfiguration with `Session.SetTools`, `RPC.Options.Update` (available and excluded tools, model, reasoning effort), and `RPC.Permissions.Configure`; or `ResumeSession` with a new configuration, which **replaces the handle** and can mark pending tool calls interrupted unless `ContinuePendingWork` is true.
+- `Session.SetTools` may be called repeatedly. Each accepted call atomically replaces every custom tool supplied by that client connection; an empty slice removes them. Calls already executing finish on their original handlers, subsequent model requests see the replacement, rejected replacements preserve the prior set, and concurrent calls are applied in call order. Built-in, MCP, plugin, extension, subagent, and other-connection tools remain unchanged. The API is experimental (`session.go:3217-3269`; SDK unit and E2E `SetTools` tests).
+- The team does not need per-handoff `SetTools`: `CustomAgentConfig.Tools` already gives each selected agent its own allowlist, verified live in §5.1. The session registers the shared custom command tool once and exposes it only through the role definitions that name it.
 - Agent RPC: `Select`, `Deselect`, `GetCurrent`, `List`, `Reload`, `SetPrompt`. The selected agent's prompt is injected into the user message, not the system message (`SuppressCustomAgentPrompt` option). `SessionConfig.Agent` (v1) or `SessionAgentOptions.Selected` (v2) pre-selects an agent.
 - `Infer: false` keeps the runtime from delegating to a member as a sub-agent.
 - `MessageOptions.Source` set to `copilot.MessageSourceAgent("<sender>")` marks a message as coming from another agent (`docs/features/steering-and-queueing.md:36-56`).
@@ -290,7 +292,7 @@ Live probe, 2026-11-28, SDK2 v2.0.4 with CLI 1.0.114, default model, 20 s, 3 pre
 - Useful fields: `Read.Path`; `Write.FileName`, `Diff`; `Shell.FullCommandText`, `Commands[].ReadOnly`, `PossiblePaths`, `PossibleURLs`, `HasWriteFileRedirection`; `URL.URL`; `CustomTool.ToolName`, `Args`.
 - A handler error or nil decision becomes `user-not-available`. Runtime rules can also be set live: `RPC.Permissions.Configure`, `ModifyRules`, `SetMode`.
 - Hooks: `OnPreToolUse` (output `PermissionDecision` allow, deny, or ask; `PermissionDecisionReason`; `ModifiedArgs`; `AdditionalContext`), `OnPostToolUse` (`ModifiedResult`), `OnPostToolUseFailure`, `OnUserPromptSubmitted`, `OnSessionStart`, `OnSessionEnd`, `OnErrorOccurred` (`ErrorHandling` retry, skip, abort), `OnAgentStop`, `OnSubagentStart`, `OnSubagentStop`. Agent fields are set for sub-agents only (§5.1).
-- Hooks bind at session creation; one closure over the active member serves all members.
+- Hooks bind at session creation. The current post-tool hook only redacts secrets and needs no member state.
 - Added in session 2 (source, v2.0.4): `PreToolUseHookInput.WorkingDirectory` (`cwd`) and `ToolName` let a hook pin the working directory per member. `PermissionRequestShell.Commands[].Identifier` is the executable name the runtime parsed; Go never re-parses shell text. `SessionPermissionOptions.Sandbox *rpc.SandboxConfig` (experimental) carries `UserPolicy.Filesystem{ReadonlyPaths, ReadwritePaths, DeniedPaths}` and `UserPolicy.Network{AllowedHosts}`; Windows uses an AppContainer. `CustomAgentConfig.Hooks map[string][]map[string]any` is declarative and per agent, shape undocumented. `Tool.Idempotent` and `Tool.Exposure: explicit` exist. The spec's Go patterns compiled against these types (`go vet`, `go run`).
 
 ### 5.6 Events and Usage (Verified)
@@ -713,7 +715,7 @@ Consequences:
 | `vcpkg create` honors `--x-builtin-ports-root` and emits a deprecated template (L9) | Port Editor creates ports in the target folder, then modernizes the template |
 | SDK v1.0.28 cannot talk to CLI 1.0.114 (protocol 3 vs 4); v2.0.4 can (§5.1) | Implementation targets `github.com/microsoft/copilot-sdk/go/v2` with a spawned CLI runtime |
 | `Agent.Select` enforces each member's tool allowlist; selection and shared history survive compaction (§5.1, live) | Members map to custom agents in one session, as the ideation's shared session requires |
-| Hook and permission inputs carry no member identity (§5.1, §5.5) | One permission handler and one hook read the Go-side active member |
+| Hook and permission inputs carry no selected custom-agent name (§5.1, §5.5) | Use each custom agent's SDK-enforced tool allowlist; pass command role and scope explicitly to the validated custom command tool |
 | `SkipPermission` tools bypass the permission handler (§5.4) | Member tools use ordinary permission handling; `execute_tool` also enforces its command boundary |
 | `ResponseSchema` returns strict structured JSON after the model completes its tool work (§5.4) | Each member returns one allowed target and its typed domain payload; Go compacts and forwards it through the explicit channel |
 | `IsTerminal` tools end the turn on success (§5.4) | Reserve tools for work capabilities; channel routing uses the structured response |

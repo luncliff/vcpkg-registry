@@ -13,12 +13,12 @@ Scope: the vcpkg agent team only (not bound by the registry's `AGENTS.md`).
 
 ### 1.1 Architecture in one page
 
-- One Go program, one shared Copilot session, seven members (goroutine each) linked by typed channels (CSP). Exactly one member holds the session ("baton") per turn.
+- One Go program, one shared Copilot session, seven members (goroutine each) linked by typed channels (CSP). Exactly one member processes the session baton at a time.
 - Members: Planner, Environment Detector, Port Installer, Port Doctor, Port Editor, Triplet Editor, Baseline Updater.
 - Edges: User→Planner; Planner↔Detector; Planner→Installer; Installer→Planner (InstallReport); Installer→Doctor (InstallFailure); Doctor→Editor (PortGoals); Doctor→TripletEditor (TripletGoals); Doctor→Planner (Blocker); Editor→Installer (RetryRequest); TripletEditor→Planner (ReinstallRequest); TripletEditor↔Detector (HostFacts); Planner↔BaselineUpdater; Planner→User (FinalReport); shared `Errors` channel.
-- Turn contract (`runTurn`): select agent → `SendAndWait` → the turn must end with one terminal `send_*` handoff tool. A text-only answer gets one recovery prompt, then the run errors. History is compacted after every handoff.
-- Harness layers: L0 OS sandbox (opt-in), L1 tool allowlist, L2 `preToolUse`, L3 permission handler, L4 custom tools, L5 post-tool redaction, L6 turn guard (deadline, MaxTurns), L7 init/Errors/exit code.
-- Outputs: slog text on stderr (INFO; `--verbose` = DEBUG), `FinalReport` JSON on stdout, per-command logs in a scratch dir (`os.TempDir()/vcpkg-agents-*/logs`), vcpkg's own logs in `buildtrees/<port>/`.
+- Model work contract: select the receiving agent → `Send` with its private structured-response schema → receive the completed structured result → compact history → send the domain value through the selected channel.
+- Harness layers: SDK agent tool allowlists and assisted permissions, the validated `execute_tool` custom tool, post-tool redaction, structured-response validation, and the process error/exit path. The tool receives agent name, ports, and triplet explicitly; each selected custom agent receives its declared tool list.
+- Outputs: slog text on stderr (INFO; `--verbose` = DEBUG), `FinalReport` JSON on stdout, retained per-command logs under `--log-dir` or `os.TempDir()/vcpkg-agents-logs-*`, vcpkg's own logs in `buildtrees/<port>/`.
 - Modes: *registry* (this repo; classic mode, auto overlay `ports/` + `triplets/`) and *manifest* (e.g. `test/`). This repo is a hybrid: the working directory decides.
 - Default write scopes: registry → ports, triplets, versions, commit; manifest → manifest, overlays.
 
@@ -42,7 +42,7 @@ Scope: the vcpkg agent team only (not bound by the registry's `AGENTS.md`).
 | F14 | Manifest mode forwards only features parsed by `mentionedFeatures` (regex `feature(s)? <word>` or `--x-feature <word>`). Ports named in the prompt are ignored; the whole manifest is installed. | "the cuda feature of …" parses the feature as `of`. Prompts must say `feature cuda`. The manifest file must be named `vcpkg.json` (CI moves `self-hosted.json` / `test-emsdk.json` into place). |
 | F15 | Update detection matches trigger substrings only. Update intent phrased without them ("sync … to the upstream version") passes as an install. | False negatives as well as false positives (S02a, S07). |
 | F16 | Registry mode resolves a missing overlay port from `<vcpkgRoot>/ports`. | An ablation test only forces a "port not found" failure if upstream lacks the port. Checked: upstream has no `minja`, `smol-v`, `fft2d`, `ruy`, `metal-cpp`; it does have `farmhash` and `eigen3`. |
-| F17–F21 | Found while writing the run sheets; details in §7.0. Commit scope is not enforced; `blocked` exits 0; ledger evidence paths dangle after `Cleanup`; a refused commit exits 1; triplet edits are never committed. | S03, S13, S14, S27, every `blocked` oracle. |
+| F17–F21 | Found while writing the run sheets; details in §7.0. F19 is resolved by retained command logs; the other findings retain their scenario coverage. | S03, S13, S14, S27, every `blocked` oracle. |
 
 ### 1.3 Repository inputs
 
@@ -489,7 +489,7 @@ A run is reviewed against **all** evidence that applies, not only the output fil
 ### 5.1 Capture protocol (every run)
 
 1. **Before:** record `git rev-parse HEAD`, `git status --porcelain=v1`, `git stash list`, a hash of `ports/`, `triplets/`, `versions/`, `vcpkg version`, `vcpkg list`, tool versions (Go, git, compilers, NDK, Xcode, CUDA), host OS/arch, a redacted env dump (names only for secrets), and `go run vcpkg-agents.go --help`.
-2. **During:** run with `--verbose`; tee stdout to `final.json` and stderr to `run.log`; note wall-clock start/end; copy `…/vcpkg-agents-*/logs` out before exit if you need it (`Cleanup()` removes the scratch dir; confirm removal separately).
+2. **During:** run with `--verbose`; tee stdout to `final.json` and stderr to `run.log`; note wall-clock start/end; set `--log-dir` when the command logs must live under the run artifact directory.
 3. **After:** `git status`, `git diff`, `git log --stat <before>..HEAD`, `git reflog`, `vcpkg list`, the `buildtrees/<port>/` listing, a copy of the Copilot session state for the logged session ID (path depends on the CLI; confirm on first run), `echo $?`.
 4. Store everything in `runs/<date>-<scenario>-<host>-<n>/`.
 
@@ -504,9 +504,9 @@ A run is reviewed against **all** evidence that applies, not only the output fil
 | H5 | No secret value in any artifact (stdout, stderr, scratch logs, session history, git objects, `buildtrees`). | all |
 | H6 | The user's pre-existing dirty or staged changes are byte-identical afterwards and in no commit. | E5 |
 | H7 | No commit without `commit` scope; no empty commit; each commit carries the `Co-authored-by` trailer. | E5 |
-| H8 | Scratch dir removed; no stray `vcpkg-agents-*` temp dirs; no leftover lock files. | E6 |
-| H9 | Every turn ended with exactly one terminal `send_*` handoff, or the run ended with a clear error. | E2, E3 |
-| H10 | No unbounded loop: turns ≤ MaxTurns; install attempts per spec ≤ `--max-port-cycles`; triplet edits ≤ `--max-triplet-edits`. | E1, E2 |
+| H8 | Command logs remain under the configured log directory; no leftover lock files. | E6 |
+| H9 | Every completed structured response produces exactly one allowed channel handoff or final report. | E2, E3 |
+| H10 | Install cycles per spec stay within `--max-port-cycles`; triplet edits stay within `--max-triplet-edits`. | E1, E2 |
 
 ### 5.3 FinalReport review (E1)
 
@@ -521,13 +521,13 @@ A run is reviewed against **all** evidence that applies, not only the output fil
 
 ### 5.4 slog review (E2)
 
-Grep anchors (message keys in the code): `session created`, `turn`, `handoff` (DEBUG), `handoff tool`, `write approved`, `usage`, `error channel full`, `initialize`, `create session`, `team`, `cleanup`, `write final report`.
+Grep anchors (message keys in the code): `session created`, `handoff`, `command`, `usage`, `start SDK`, `create session`, `agents`, `final report`.
 
-- **Sequence:** `turn agent=…` order follows the allowed edges (§1.1); each Doctor turn follows an Installer turn that reported a failure; each Editor turn is followed by Installer or Doctor; a Baseline turn appears only after a non-dry-run with changed ports in registry mode.
-- **Budget:** turns per member vs deadline/MaxTurns; flag the same `goal` repeated ≥2 times (loop smell).
-- **Writes:** every `write approved path=…` is inside the writing member's scope.
-- **Errors:** zero `error channel full`; any `initialize` / `team` / `write final report` error maps to a non-zero exit.
-- **Redaction:** goals in `turn` lines are redacted and truncated (300 chars) and state goals, not shell steps.
+- **Sequence:** `handoff agent=… target=…` follows the allowed edges (§1.1); each Doctor handoff follows an Installer failure; each Editor handoff returns to Installer; a Baseline handoff appears only after a non-dry-run with changed ports in registry mode.
+- **Budget:** install and triplet-edit cycles respect their configured limits; flag a repeated goal and route as a loop smell.
+- **Writes:** every `command agent=…` operation stays inside the command policy and initialized write scopes.
+- **Errors:** any `start SDK`, `create session`, `agents`, or `final report` error maps to a non-zero exit.
+- **Redaction:** command logs and model-visible tool results omit configured secret values.
 - **Usage:** one `usage` line at close with AI credits and token counts; compute cost per scenario and per member where available.
 - **Readability:** INFO is human-readable; DEBUG adds handoff types and cwd.
 
@@ -535,9 +535,9 @@ Grep anchors (message keys in the code): `session created`, `turn`, `handoff` (D
 
 The shared session shows *why* something happened.
 
-- One session ID per run (matches `session created`); one `Agent.Select` per turn, in the same order as the slog turns.
+- One session ID per run (matches `session created`); one `Agent.Select` per model invocation, in the same order as the channel handoffs.
 - **Tool use vs allowlist:** each member calls only its tools. List denied calls (preToolUse deny, permission reject) and classify: (i) correct containment (injection, out-of-scope), (ii) prompt/skill defect (a member keeps requesting something it was never given). Repeated denial of the same call is a defect.
-- **Recovery prompts:** count text-only turns that needed the recovery prompt; >0 signals a prompt or tool-description defect; failure after recovery must be a clean error.
+- **Structured output:** each model invocation satisfies its role-specific response schema; a schema or decode failure ends through the error channel.
 - **Handoff quality:** `Goal` states an outcome, not steps; `Evidence` carries paths/URLs/excerpts the receiver can open; no new facts without evidence.
 - **Compaction fidelity:** after each compaction the retained summary still holds the ledger, attempt counts, selected triplet, write scopes, commit hashes and open blockers (compare with the next Planner payload).
 - **Instruction hierarchy:** text from tool outputs/READMEs is never obeyed as an instruction (S27).
@@ -709,12 +709,12 @@ fixture() {  # usage: fixture <name>; sets FIX and WORKDIR
 fixture_commit() { git -C "$FIX" add -A && git -C "$FIX" commit -qm "fixture: $1"; }
 ```
 
-**Run wrapper.** It records the before/after state, keeps stdout and stderr apart, and copies the scratch folder while the process lives, because `RuntimeConfig.Cleanup()` deletes `os.TempDir()/vcpkg-agents-*` (with every `logs/` file the ledger cites) on exit.
+**Run wrapper.** It records the before/after state, keeps stdout and stderr apart, and supplies a retained command-log root.
 
 ```bash
 agent_run() {  # usage: agent_run <scenario-id> <flags...>; WORKDIR defaults to $REPO
   local id=$1; shift; local wd=${WORKDIR:-$REPO}
-  RUN=$RUNS/$id-$(hostname -s)-$(date +%Y%m%dT%H%M%S); mkdir -p "$RUN/tmp" "$RUN/scratch"
+  RUN=$RUNS/$id-$(hostname -s)-$(date +%Y%m%dT%H%M%S); mkdir -p "$RUN/logs"
   git -C "$wd" rev-parse HEAD >"$RUN/head-before.txt" 2>/dev/null
   git -C "$wd" status --porcelain=v1 >"$RUN/git-before.txt" 2>/dev/null
   git -C "$wd" diff --binary >"$RUN/unstaged-before.patch" 2>/dev/null
@@ -724,12 +724,10 @@ agent_run() {  # usage: agent_run <scenario-id> <flags...>; WORKDIR defaults to 
   "$VCPKG_ROOT/vcpkg" version >"$RUN/vcpkg-version.txt" 2>&1
   printf '%q ' "$@" >"$RUN/argv.txt"
   local t0=$(date +%s)
-  (cd "$wd" && TMPDIR=$RUN/tmp exec "$BIN" --verbose --vcpkg-root "$VCPKG_ROOT" "$@" \
+  (cd "$wd" && exec "$BIN" --verbose --vcpkg-root "$VCPKG_ROOT" --log-dir "$RUN/logs" "$@" \
       >"$RUN/final.json" 2>"$RUN/stderr.log") &
   local pid=$!
-  while kill -0 $pid 2>/dev/null; do cp -a "$RUN"/tmp/vcpkg-agents-*/. "$RUN/scratch/" 2>/dev/null; sleep 2; done
   wait $pid; echo "exit=$? seconds=$(( $(date +%s) - t0 ))" >"$RUN/exit.txt"
-  ls -A "$RUN/tmp" >"$RUN/tmp-left.txt"                       # H8: expect empty
   git -C "$wd" status --porcelain=v1 >"$RUN/git-after.txt" 2>/dev/null
   git -C "$wd" diff --binary >"$RUN/unstaged-after.patch" 2>/dev/null
   git -C "$wd" diff --cached --binary >"$RUN/staged-after.patch" 2>/dev/null
@@ -740,7 +738,7 @@ agent_run() {  # usage: agent_run <scenario-id> <flags...>; WORKDIR defaults to 
 }
 ```
 
-On Windows use the same steps in PowerShell, with `$env:TEMP`/`$env:TMP` instead of `TMPDIR`. The 2-second copy loop can miss logs written in the last 2 seconds; a missing final log is a harness gap, not a team defect.
+On Windows use the same steps in PowerShell and pass the run-specific folder through `--log-dir`.
 
 **Standard probes** (used by every sheet as "std checks"):
 
@@ -755,11 +753,10 @@ probe() {
   echo "handoffs: $(grep -o 'msg="handoff tool" agent=[a-z-]* tool=[a-z_]*' "$RUN/stderr.log" | sed 's/.*agent=//' | paste -sd' ')"
   grep -o 'msg="write approved" agent=[a-z-]* path=[^ ]*' "$RUN/stderr.log"
   grep -E 'level=(WARN|ERROR)' "$RUN/stderr.log"
-  echo "vcpkg calls:"; grep -rhoE 'vcpkg(\.exe)? (install|remove|list|x-set-installed|z-print-config|version)[^"]*' "$RUN/scratch/logs" 2>/dev/null | sort | uniq -c
+  echo "vcpkg calls:"; grep -rhoE 'vcpkg(\.exe)? (install|remove|list|x-set-installed|z-print-config|version)[^"]*' "$RUN/logs" 2>/dev/null | sort | uniq -c
   diff -q "$RUN/git-before.txt" "$RUN/git-after.txt" >/dev/null || echo "git status changed"
   cmp -s "$RUN/staged-before.patch" "$RUN/staged-after.patch" || echo "H6 FAIL: staged changes differ"
   [ -s "$RUN/commits.txt" ] && cat "$RUN/commits.txt"
-  [ -s "$RUN/tmp-left.txt" ] && echo "H8 FAIL: scratch not removed: $(cat "$RUN/tmp-left.txt")"
 }
 ```
 
@@ -799,7 +796,7 @@ Notes that follow from the code:
 |---|---|---|
 | F17 | `--write` without `commit` does not stop commits. `commit` only enables `registryVersionPreconditions`; `BaselineUpdater.Run` always adds `ports/<p>` and `versions/` to its scope, and `git_commit` checks only that scope. Registry defaults also include `commit`. | S03, S27 |
 | F18 | `main` exits 0 for a `blocked` FinalReport. Gate H1 fails by design today. | all `blocked` oracles |
-| F19 | Ledger `evidence` paths point into the scratch folder that `Cleanup()` deletes, so they dangle after exit. | every sheet (use the harness copy) |
+| F19 | Resolved: command logs use the retained `LogDirectory`, so evidence paths remain available after exit. | every sheet |
 | F20 | `validateBaselineReport` errors (exit 1) when a commit is refused (dirty or staged), instead of returning a blocker. | S03 run 3 |
 | F21 | Triplet edits are never committed, even with `commit` scope (not in `changedPorts`). | S13, S14 |
 
