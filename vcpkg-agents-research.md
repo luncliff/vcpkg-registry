@@ -266,6 +266,21 @@ Live probe, 2026-11-28, SDK2 v2.0.4 with CLI 1.0.114, default model, 20 s, 3 pre
 - `MessageOptions.Source` set to `copilot.MessageSourceAgent("<sender>")` marks a message as coming from another agent (`docs/features/steering-and-queueing.md:36-56`).
 - No SDK document or test describes a baton pattern. The docs' multi-agent integrations use one session per agent (`docs/integrations/microsoft-agent-framework.md:276-392`).
 
+#### Application `Handoff` and SDK Handoff Concepts
+
+The local `Handoff` struct is an application work message and shared-session baton. Its structured payload carries `Goal`, `Evidence`, `Ports`, and `Triplet`; its Go-only `Session` field carries the same `*copilot.Session` to the receiving goroutine. A structured-response property selects the destination channel, `Run` sends the decoded value, and the receiver selects its custom agent before the next model turn. This design keeps domain work, CSP routing, and one accumulated session history together (`vcpkg-agents.go`: `Handoff`, each role's `Run`, and its private processing method).
+
+SDK v2.0.4 uses related terms for separate responsibilities:
+
+- `MessageOptions.AgentMode` records the per-turn UI behavior mode: `interactive`, `plan`, `autopilot`, or `shell`. Custom-agent destination and work payload use separate APIs (`SDK2: types.go:3628-3676`).
+- `RPC.Agent.Select` selects a configured custom agent for subsequent turns in the same session. It is the closest SDK operation to the team's member switch: selection applies that member's prompt and tool allowlist, while the local channel carries the next goal and evidence (`SDK2: rpc/zrpc.go:63532-63552`; live probe in section 5.1).
+- `MessageSourceAgent` labels message-origin metadata. It attributes a turn and leaves routing to the application (`SDK2: types.go:3612-3616`).
+- `History.SummarizeForHandoff` produces a Markdown conversation summary. It supplies context text for a handoff while retaining session lifecycle ownership with the caller (`SDK2: rpc/zrpc.go:11844-11851,65266-65282`).
+- `SessionsOpenHandoff` fetches a remote session and opens a new local session. Its contract covers remote metadata, new-session options, repository confirmation, progress, and CCA or CLI task strategy (`SDK2: rpc/zrpc.go:31251-31272,33267-33294`).
+- AHP session handoff materializes an authenticated hosted session and manages remote participation, retention, and release. It is a host and session lifecycle protocol (`SDK2: host.go:55-112,179-190,497-515`; `rpc/zrpc.go:77495-77517`).
+
+The local type therefore represents **work message plus shared-session baton**. A future rename should emphasize those two responsibilities; reserve *agent mode*, *agent selection*, and *session handoff* for the SDK concepts above.
+
 ### 5.3 Compaction (Verified)
 
 - `RPC.History.Compact(ctx, &SessionHistoryCompactRequest{CustomInstructions, TokenLimit, Trigger})` returns `Success`, `SummaryContent`, `TokensRemoved`, `MessagesRemoved`, and the context window.

@@ -70,7 +70,7 @@ Workspace resolution starts at `os.Getwd()` and promotes that directory to its G
 
 **`main`:** call `os.Exit(runVcpkgAgentTeam())`. **`runVcpkgAgentTeam`:** acquire the context, SDK client, and session in sequence; register each acquired resource's cleanup immediately with `defer`; construct the seven roles with the initialized `RuntimeConfig`; create the named channels; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; report usage; and return the process status. The package-level `executeTool` definition is supplied when the session is created. Returning from this named team lifecycle runs SDK cleanup before `main` exits the process.
 
-`Run` receives its explicit directional communication channels, the error channel, and the shared `WaitGroup`. Each role retains only its shared `RuntimeConfig` and construction-time `name`, `description`, `prompt`, and `tools`. The received `Handoff` remains local to the processing method until `Run` sends the resulting domain value through an explicit channel.
+`Run` receives its explicit directional communication channels, the error channel, and the shared `WaitGroup`. Each role retains only its construction-time `name`, `description`, `prompt`, and `tools`. The received `Handoff` remains local to the processing method until `Run` sends the resulting domain value through an explicit channel.
 
 ### 2.2 Channel Lifetime
 
@@ -151,7 +151,7 @@ Each `Run` should read as three operations: **receive -> role-specific processin
 
 ### 4.2 State and Dependencies
 
-The current role types own only the initialized `RuntimeConfig` and construction-time `name`, `description`, `prompt`, and `tools`. Session baton, domain work, and routing arrive through method arguments and explicit channels. A command request carries the selected agent name, ports, and triplet as explicit `execute_tool` inputs before command validation. Package, lifecycle, and role-local turn registries are outside this design.
+The current role types own only the construction-time `name`, `description`, `prompt`, and `tools`. Session baton, domain work, and routing arrive through method arguments and explicit channels. A command request carries the selected agent name, ports, and triplet as explicit `execute_tool` inputs before command validation. Package, lifecycle, and role-local turn registries are outside this design.
 
 Use messages, local variables, and initialized facts before adding a field. Additional mutable fields require a concrete need that those existing mechanisms cannot represent and explicit review against the user's no-state-growth constraint. Renaming a God object, embedding it, or distributing references to it does not satisfy this rule.
 
@@ -185,7 +185,7 @@ Use built-in file/search/edit/web tools where their role permissions allow them.
 
 - `CustomAgentConfig.Tools` defines role tool visibility. Session creation registers the package-level `executeTool` once and makes the union of role tool names available; `Agent.Select` applies the selected role's list. `commandParams.validate` owns common input checks and dispatches to its vcpkg and Git policy methods at the executable tool boundary.
 - The post-tool hook has one responsibility: redact secrets from results before they return to the model.
-- SDK assisted permission mode governs built-in tools. The custom command tool enforces its initialized executable, argument, directory, and write-scope policy directly.
+- SDK assisted permission mode governs built-in tools. The custom command tool uses `SkipPermission` because it enforces its initialized agent, executable, argument, directory, and write-scope policy directly; this avoids an unanswered interactive prompt in the non-interactive team process.
 - `Session.SetTools` can repeatedly replace or remove the custom tools supplied by this connection, but it leaves built-in and MCP tools unchanged and is experimental. Per-handoff replacement adds no capability here because selected custom agents already have distinct `Tools` allowlists.
 - Keep the shared session's workspace distinct from an external manifest's subprocess directory. A duplicate per-role CWD restriction previously blocked a valid Installer handoff.
 - Resolve configured paths and symlinks before containment checks. Validate the actual target, not a string-prefix approximation.

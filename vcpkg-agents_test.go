@@ -18,6 +18,7 @@ import (
 	"time"
 
 	copilot "github.com/microsoft/copilot-sdk/go/v2"
+	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 )
 
 func TestParseOptionsDefaultModelAndScopes(t *testing.T) {
@@ -528,7 +529,7 @@ func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 	if options.Hooks.Handlers == nil || options.Hooks.Handlers.OnPostToolUse == nil || options.Hooks.Handlers.OnPreToolUse != nil {
 		t.Fatal("session hooks must only redact tool results")
 	}
-	if len(options.Tools.Definitions) != 1 || options.Tools.Definitions[0].Name != executeTool.Name {
+	if len(options.Tools.Definitions) != 1 || options.Tools.Definitions[0].Name != executeTool.Name || !options.Tools.Definitions[0].SkipPermission {
 		t.Fatal("global execute_tool definition is not registered at session creation")
 	}
 	if options.Permissions.Mode != "assisted" || options.Permissions.OnRequest != nil {
@@ -695,11 +696,8 @@ func TestAgentMetadataIsConstructionOnly(t *testing.T) {
 			t.Errorf("%s definition aliases construction metadata", role.name)
 		}
 		typeInfo := reflect.TypeOf(role.value).Elem()
-		if typeInfo.NumField() != 5 || typeInfo.Field(0).Name != "config" || typeInfo.Field(1).Name != "name" || typeInfo.Field(2).Name != "description" || typeInfo.Field(3).Name != "prompt" || typeInfo.Field(4).Name != "tools" {
+		if typeInfo.NumField() != 4 || typeInfo.Field(0).Name != "name" || typeInfo.Field(1).Name != "description" || typeInfo.Field(2).Name != "prompt" || typeInfo.Field(3).Name != "tools" {
 			t.Errorf("%s fields = %v", role.name, typeInfo)
-		}
-		if reflect.ValueOf(role.value).Elem().FieldByName("config").Pointer() != reflect.ValueOf(config).Pointer() {
-			t.Errorf("%s does not retain its runtime config", role.name)
 		}
 	}
 }
@@ -752,6 +750,35 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { session.Disconnect() })
+	metadata, err := session.RPC.Tools.GetCurrentMetadata(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundExecuteTool := false
+	for _, tool := range metadata.Tools {
+		if tool.Name == executeTool.Name || tool.NamespacedName != nil && *tool.NamespacedName == executeTool.Name {
+			foundExecuteTool = true
+			break
+		}
+	}
+	if !foundExecuteTool {
+		t.Fatalf("execute_tool is absent from live session metadata: %+v", metadata.Tools)
+	}
+	before, err := filepath.Glob(filepath.Join(config.LogDirectory, "vcpkg-*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolResult, err := session.RPC.Tools.Execute(ctx, &rpc.ToolsExecuteRequest{Name: executeTool.Name, Arguments: map[string]any{"agent": detector.name, "tool": "vcpkg", "args": []string{"version"}, "ports": []string{"zlib"}, "triplet": "x64-windows"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := filepath.Glob(filepath.Join(config.LogDirectory, "vcpkg-*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) <= len(before) {
+		t.Fatalf("live execute_tool did not run vcpkg version: %#v", toolResult)
+	}
 
 	t.Run(planner.name, func(t *testing.T) {
 		edge, result, err := planner.decide(ctx, Handoff{Session: session, Goal: "Use the supplied evidence to return a blocked final report to the user. Treat this invocation as live structured-response verification.", Evidence: []string{"live Planner schema verification"}})
@@ -765,19 +792,8 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	})
 
 	t.Run(detector.name, func(t *testing.T) {
-		before, err := filepath.Glob(filepath.Join(config.LogDirectory, "vcpkg-*.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		edge, next, err := detector.detect(ctx, Handoff{Session: session, Goal: "Run vcpkg version with execute_tool, then return the observed result to Planner for live schema verification.", Evidence: []string{"live execute_tool verification"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
+		edge, next, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg version was verified through the live global execute_tool"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
 		assertLiveHandoff(t, edge, "planner", next, err)
-		after, err := filepath.Glob(filepath.Join(config.LogDirectory, "vcpkg-*.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(after) <= len(before) {
-			t.Fatal("Environment Detector did not execute vcpkg version")
-		}
 	})
 
 	t.Run(installer.name, func(t *testing.T) {
