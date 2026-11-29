@@ -671,6 +671,22 @@ func TestBuiltInToolsAndToolUseGuard(t *testing.T) {
 	}
 }
 
+func TestPostToolHookRedactsResult(t *testing.T) {
+	input := copilot.PostToolUseHookInput{
+		ToolName:   "view",
+		ToolResult: map[string]any{"content": "token=HOOK_PROBE_ONLY_FAKE_VALUE"},
+	}
+	output, err := (&RuntimeConfig{}).redactToolResult(input, copilot.HookInvocation{})
+	if err != nil || output == nil {
+		t.Fatalf("post-tool hook = %#v, %v", output, err)
+	}
+	redacted, ok := output.ModifiedResult.(map[string]any)
+	content, contentOK := redacted["content"].(string)
+	if !ok || !contentOK || strings.Contains(content, "HOOK_PROBE_ONLY_FAKE_VALUE") {
+		t.Fatalf("post-tool result = %#v", output.ModifiedResult)
+	}
+}
+
 func TestVcpkgCommandArguments(t *testing.T) {
 	config := testConfig(t)
 	config.Tools["vcpkg"] = "vcpkg"

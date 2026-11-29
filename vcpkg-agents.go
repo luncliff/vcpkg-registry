@@ -2110,7 +2110,9 @@ func (params vcpkgArguments) validate(config *RuntimeConfig, subcommand string) 
 
 func (config *RuntimeConfig) redactToolResult(input copilot.PostToolUseHookInput, _ copilot.HookInvocation) (*copilot.PostToolUseHookOutput, error) {
 	redacted := redactValue(input.ToolResult)
-	if reflectEqual(input.ToolResult, redacted) {
+	modified := !reflectEqual(input.ToolResult, redacted)
+	slog.Debug("post-tool hook", "tool", input.ToolName, "agent_id", input.AgentID, "agent_type", input.AgentType, "working_directory", input.WorkingDirectory, "modified", modified)
+	if !modified {
 		return nil, nil
 	}
 	return &copilot.PostToolUseHookOutput{ModifiedResult: redacted}, nil
@@ -2118,6 +2120,7 @@ func (config *RuntimeConfig) redactToolResult(input copilot.PostToolUseHookInput
 
 func guardToolUse(input copilot.PreToolUseHookInput, _ copilot.HookInvocation) (*copilot.PreToolUseHookOutput, error) {
 	slog.Info("tool", "name", input.ToolName)
+	slog.Debug("pre-tool hook", "tool", input.ToolName, "agent_id", input.AgentID, "agent_type", input.AgentType, "working_directory", input.WorkingDirectory, "argument_fields", hookArgumentFields(input.ToolArgs))
 	if input.ToolName != "powershell" && input.ToolName != "bash" {
 		return nil, nil
 	}
@@ -2131,6 +2134,23 @@ func guardToolUse(input copilot.PreToolUseHookInput, _ copilot.HookInvocation) (
 		return &copilot.PreToolUseHookOutput{PermissionDecision: "deny", PermissionDecisionReason: "GitHub authentication status is limited to host and account metadata"}, nil
 	}
 	return nil, nil
+}
+
+func hookArgumentFields(arguments any) []string {
+	data, err := json.Marshal(arguments)
+	if err != nil {
+		return nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return nil
+	}
+	fields := make([]string, 0, len(object))
+	for name := range object {
+		fields = append(fields, name)
+	}
+	slices.Sort(fields)
+	return fields
 }
 
 func sessionOptions(config *RuntimeConfig, options Options, definitions []copilot.CustomAgentConfig) *copilot.CreateSessionOptions {
