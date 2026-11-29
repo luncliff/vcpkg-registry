@@ -171,21 +171,21 @@ One actor never reads or mutates another actor's state. In particular, Doctor se
 
 ### 5.1 Existing SDK Facilities
 
-Use `copilot.CustomAgentConfig`, `copilot.DefineTool`, `SessionHooks`, assisted SDK permissions, `Agent.Select`, `Send`, `MessageOptions.ResponseSchema`, completion events, `History.Compact`, and usage APIs. The package-level command-tool handler uses `copilot.ToolInvocation` only for its request context; agent identity and command scope are explicit tool inputs. Keep `Infer: false` so the runtime uses the declared agent graph.
+Use `copilot.CustomAgentConfig`, `copilot.DefineTool`, `SessionHooks`, assisted SDK permissions, `Agent.Select`, `Send`, `MessageOptions.ResponseSchema`, completion events, `History.Compact`, and usage APIs. Command handlers use `copilot.ToolInvocation` only for request context; role visibility comes from `CustomAgentConfig.Tools`, and each custom tool fixes its command scope. Keep `Infer: false` so the runtime uses the declared agent graph.
 
 Structured output selects the next allowed target and carries the typed domain result. Handoff tools, local result buffers, and application result wrapper types duplicate this SDK response boundary and are outside the design.
 
-Register each role's actual capabilities before work starts. Models must be able to execute the tools needed for their goals, rather than receiving only a tool that copies a Go-produced answer. All roles can consult `vcpkg help`; Installer owns install execution, including requested dry runs. Detector owns environment and compiler probes.
+Register each role's actual capabilities before work starts. Models execute the tools needed for their goals. Installer owns install execution, including requested dry runs. Detector owns environment, compiler, and authenticated GitHub-host discovery.
 
-The current `execute_tool` is a thin custom SDK tool: registered executable, argument array, allowed working directory, initialized environment, process execution, and output-log path. It returns exit metadata separately from the log. It does not choose ports, run the entire port cycle, rewrite errors, decide an upstream version, or fabricate a diagnosis.
+The command-specific vcpkg tools fix their subcommands and accept only the additional arguments required by each operation. They return exit metadata separately from the retained log and leave diagnosis to the model.
 
 Use built-in file/search/edit/web tools where their role permissions allow them. Give an agent only the capabilities it needs. Keep package-manager use to discovery and advice; system installation requires separate user action.
 
 ### 5.2 Hooks and Permissions
 
-- `CustomAgentConfig.Tools` defines role tool visibility. Session creation registers the package-level `executeTool` once and makes the union of role tool names available; `Agent.Select` applies the selected role's list. `commandParams.validate` owns common input checks and dispatches to its vcpkg and Git policy methods at the executable tool boundary.
-- The post-tool hook has one responsibility: redact secrets from results before they return to the model.
-- SDK assisted permission mode governs built-in tools. The custom command tool uses `SkipPermission` because it enforces its initialized agent, executable, argument, directory, and write-scope policy directly; this avoids an unanswered interactive prompt in the non-interactive team process.
+- `CustomAgentConfig.Tools` defines role tool visibility. Session creation registers the command-specific vcpkg tools and makes the union of role tool names available; `Agent.Select` applies the selected role's list.
+- The pre-tool hook logs only the tool name and denies GitHub token-output arguments before execution. The post-tool hook redacts secrets from results before they return to the model.
+- SDK assisted permission mode governs built-in tools. The custom vcpkg tools use `SkipPermission` because their initialized executable, argument, root, and scenario policy is enforced at the handler boundary.
 - `Session.SetTools` can repeatedly replace or remove the custom tools supplied by this connection, but it leaves built-in and MCP tools unchanged and is experimental. Per-handoff replacement adds no capability here because selected custom agents already have distinct `Tools` allowlists.
 - Keep the shared session's workspace distinct from an external manifest's subprocess directory. A duplicate per-role CWD restriction previously blocked a valid Installer handoff.
 - Resolve configured paths and symlinks before containment checks. Validate the actual target, not a string-prefix approximation.

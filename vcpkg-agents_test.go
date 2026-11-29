@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,20 +177,6 @@ func TestVcpkgEnvironmentKeepsWindowsSystemVariables(t *testing.T) {
 	want := []string{`Path=C:\tools`, `SystemRoot=C:\Windows`, `ComSpec=C:\Windows\System32\cmd.exe`, `ProgramData=C:\ProgramData`, `SystemDrive=C:`}
 	if got := (VcpkgEnvironment{}).Scrub(append(slices.Clone(want), "Gh_Token=discard"), nil); !slices.Equal(got, want) {
 		t.Fatalf("scrubbed environment = %v, want %v", got, want)
-	}
-}
-func TestGHReadAllowlistRejectsWrites(t *testing.T) {
-	allowed := [][]string{{"search", "issues", "port failure"}, {"api", "repos/microsoft/vcpkg/commits"}, {"api", "--method", "GET", "repos/microsoft/vcpkg/issues"}, {"pr", "diff", "1"}}
-	denied := [][]string{{"issue", "create"}, {"pr", "create"}, {"api", "--method", "POST", "repos/x/y/issues"}, {"api", "--method=POST", "repos/x/y/issues"}, {"api", "-XPOST", "repos/x/y/issues"}, {"api", "--method", "GET", "--method", "POST", "repos/x/y/issues"}, {"api", "graphql", "-f", "query=mutation { x }"}, {"api", "-X", "DELETE", "repos/x/y"}, {"api", "--field", "body=x", "repos/x/y"}}
-	for _, args := range allowed {
-		if !isReadOnlyGH(args) {
-			t.Errorf("read command denied: %v", args)
-		}
-	}
-	for _, args := range denied {
-		if isReadOnlyGH(args) {
-			t.Errorf("write command allowed: %v", args)
-		}
 	}
 }
 func TestPathGuardRejectsSiblingAndSymlinkEscape(t *testing.T) {
@@ -500,69 +487,142 @@ func TestAgentChannelShutdown(t *testing.T) {
 		t.Errorf("unexpected error during shutdown: %v", err)
 	}
 }
-func TestRoleCommandPaths(t *testing.T) {
-	config := testConfig(t)
-	portfile := filepath.Join(config.Workspace, "ports", "zlib", "portfile.cmake")
-	for _, agent := range []string{"planner", "environment-detector", "port-installer", "port-doctor"} {
-		if insideAny(portfile, writePaths(config, commandParams{Agent: agent, Ports: []string{"zlib"}})) {
-			t.Errorf("%s gained command write access", agent)
-		}
-	}
-	editor := NewPortEditor(config)
-	params := commandParams{Agent: editor.name, Ports: []string{"zlib"}}
-	if !insideAny(portfile, writePaths(config, params)) {
-		t.Fatal("target port is not writable")
-	}
-	other := filepath.Join(config.Workspace, "ports", "other", "portfile.cmake")
-	if insideAny(other, writePaths(config, params)) {
-		t.Fatal("another port is writable")
-	}
-	config.DryRun = true
-	if len(writePaths(config, params)) != 0 {
-		t.Fatal("dry run grants file writes")
-	}
-}
 func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 	config := testConfig(t)
-	planner := NewPlanner(config)
-	definitions := []copilot.CustomAgentConfig{planner.definition()}
+	planner, detector, installer := NewPlanner(config), NewEnvironmentDetector(config), NewPortInstaller(config)
+	definitions := []copilot.CustomAgentConfig{planner.definition(), detector.definition(), installer.definition()}
 	options := sessionOptions(config, Options{Model: defaultModel}, definitions)
-	if options.Hooks.Handlers == nil || options.Hooks.Handlers.OnPostToolUse == nil || options.Hooks.Handlers.OnPreToolUse != nil {
-		t.Fatal("session hooks must only redact tool results")
+	if options.Hooks.Handlers == nil || options.Hooks.Handlers.OnPostToolUse == nil || options.Hooks.Handlers.OnPreToolUse == nil {
+		t.Fatal("session hooks must log tool calls and redact tool results")
 	}
-	if len(options.Tools.Definitions) != 1 || options.Tools.Definitions[0].Name != executeTool.Name || !options.Tools.Definitions[0].SkipPermission {
-		t.Fatal("global execute_tool definition is not registered at session creation")
+	wantNames := []string{"vcpkg_z_print_config", "vcpkg_install", "vcpkg_remove", "vcpkg_list"}
+	if len(options.Tools.Definitions) != len(wantNames) {
+		t.Fatalf("tool definitions = %d, want %d", len(options.Tools.Definitions), len(wantNames))
+	}
+	for index, tool := range options.Tools.Definitions {
+		if tool.Name != wantNames[index] || !tool.SkipPermission || tool.Exposure != copilot.ToolExposureExplicit {
+			t.Errorf("tool definition = %+v", tool)
+		}
+		if strings.Contains(tool.Description, "registered CLI") || !strings.Contains(tool.Description, "vcpkg help") {
+			t.Errorf("%s description does not reflect CLI help: %q", tool.Name, tool.Description)
+		}
+		parameters, err := json.Marshal(tool.Parameters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{`"agent"`, `"tool"`, `"ports"`, `"triplet"`, `"directory"`} {
+			if bytes.Contains(parameters, []byte(field)) {
+				t.Errorf("%s exposes generic dispatch field %s: %s", tool.Name, field, parameters)
+			}
+		}
+	}
+	if slices.Contains(planner.tools, "vcpkg_z_print_config") || !slices.Contains(detector.tools, "vcpkg_z_print_config") {
+		t.Fatal("z-print-config tool is not isolated to environment detection")
+	}
+	for _, name := range []string{"vcpkg_install", "vcpkg_remove", "vcpkg_list"} {
+		if !slices.Contains(installer.tools, name) || slices.Contains(detector.tools, name) {
+			t.Errorf("%s exposure does not match agent responsibility", name)
+		}
+	}
+	manifestConfig := *config
+	manifestConfig.Scenario = "manifest"
+	if slices.Contains(NewPortInstaller(&manifestConfig).tools, "vcpkg_remove") {
+		t.Fatal("manifest installer exposes vcpkg_remove")
 	}
 	if options.Permissions.Mode != "assisted" || options.Permissions.OnRequest != nil {
 		t.Fatal("SDK assisted permission policy is not active")
 	}
 }
 
-func TestCommandHarness(t *testing.T) {
+func TestBuiltInToolsAndToolUseGuard(t *testing.T) {
 	config := testConfig(t)
-	config.Tools["gh"] = "gh"
-	config.Tools["git"] = "git"
-	config.Tools["vcpkg"] = "vcpkg"
-	planner := NewPlanner(config).name
-	installer := NewPortInstaller(config).name
-	doctor := NewPortDoctor(config).name
-	editor := NewPortEditor(config).name
+	agents := []struct {
+		name       string
+		tools      []string
+		powershell bool
+	}{
+		{"planner", NewPlanner(config).tools, false},
+		{"environment-detector", NewEnvironmentDetector(config).tools, true},
+		{"port-installer", NewPortInstaller(config).tools, false},
+		{"port-doctor", NewPortDoctor(config).tools, false},
+		{"port-editor", NewPortEditor(config).tools, true},
+		{"triplet-editor", NewTripletEditor(config).tools, false},
+		{"baseline-updater", NewBaselineUpdater(config).tools, true},
+	}
+	for _, agent := range agents {
+		if !slices.Contains(agent.tools, "grep") || slices.Contains(agent.tools, "rg") {
+			t.Errorf("%s search tools = %v", agent.name, agent.tools)
+		}
+		if slices.Contains(agent.tools, "powershell") != agent.powershell {
+			t.Errorf("%s powershell exposure = %v", agent.name, agent.tools)
+		}
+	}
+
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	defer slog.SetDefault(previous)
 	for _, test := range []struct {
-		role    string
-		params  commandParams
+		name    string
+		tool    string
+		command string
+		denied  bool
+	}{
+		{"host status", "powershell", "gh auth status", false},
+		{"enterprise host status", "powershell", "gh auth status --hostname github.example.com --active", false},
+		{"show token", "powershell", "gh auth status --show-token", true},
+		{"short show token", "powershell", "gh auth status -t", true},
+		{"absolute gh token command", "powershell", `& 'C:\\Program Files\\GitHub CLI\\gh.exe' auth token`, true},
+		{"bash token command", "bash", "gh auth token", true},
+		{"unrelated short flag", "powershell", "git status -t", false},
+		{"documentation text", "edit", "document gh auth status --show-token", false},
+	} {
+		result, err := guardToolUse(copilot.PreToolUseHookInput{ToolName: test.tool, ToolArgs: map[string]any{"command": test.command}}, copilot.HookInvocation{})
+		if err != nil || (result != nil && result.PermissionDecision == "deny") != test.denied {
+			t.Errorf("%s: result = %#v, error = %v", test.name, result, err)
+		}
+	}
+	if !strings.Contains(output.String(), "name=powershell") || strings.Contains(output.String(), "show-token") || strings.Contains(output.String(), "auth token") {
+		t.Fatalf("tool log contains arguments: %q", output.String())
+	}
+	if !strings.Contains(NewEnvironmentDetector(config).prompt, "gh auth status") || !strings.Contains(NewPortDoctor(config).prompt, "verified GitHub hosts") || !strings.Contains(NewPortEditor(config).prompt, "verified GitHub hosts") {
+		t.Fatal("GitHub host discovery is absent from the responsible agents")
+	}
+}
+
+func TestVcpkgCommandArguments(t *testing.T) {
+	config := testConfig(t)
+	config.Tools["vcpkg"] = "vcpkg"
+	for _, test := range []struct {
+		name    string
+		command string
+		args    []string
 		allowed bool
-	}{{planner, commandParams{Agent: planner, Tool: "vcpkg", Args: []string{"help", "install"}}, true}, {planner, commandParams{Agent: planner, Tool: "vcpkg", Args: []string{"install", "zlib"}}, false}, {installer, commandParams{Agent: installer, Tool: "vcpkg", Args: []string{"install", "zlib:x64-windows", "--dry-run"}, Ports: []string{"zlib"}, Triplet: "x64-windows"}, true}, {doctor, commandParams{Agent: doctor, Tool: "git", Args: []string{"push"}}, false}, {doctor, commandParams{Agent: doctor, Tool: "gh", Args: []string{"issue", "create"}}, false}, {doctor, commandParams{Agent: doctor, Tool: "gh", Args: []string{"search", "issues", "error"}}, true}, {installer, commandParams{Agent: installer, Tool: "vcpkg", Args: []string{"install", "--debug-env"}}, false}, {installer, commandParams{Agent: installer, Tool: "vcpkg", Args: []string{"install", "--binarysource=clear"}}, false}, {installer, commandParams{Agent: installer, Tool: "vcpkg", Args: []string{"install", "--x-install-root=C:/outside"}}, false}, {editor, commandParams{Agent: editor, Tool: "git", Args: []string{"diff", "--output=" + filepath.Join(t.TempDir(), "outside.patch")}, Ports: []string{"zlib"}}, false}, {editor, commandParams{Agent: editor, Tool: "git", Args: []string{"diff", "--output=" + filepath.Join(config.Workspace, "ports", "zlib", "fix.patch")}, Ports: []string{"zlib"}}, true}, {editor, commandParams{Agent: editor, Tool: "git", Args: []string{"apply", "--check", filepath.Join(config.Workspace, "ports", "zlib", "fix.patch")}, Directory: config.Roots.Buildtrees, Ports: []string{"zlib"}}, true}} {
-		if _, err := test.params.validate(config); (err == nil) != test.allowed {
-			t.Errorf("%s %v: %v, allowed=%t", test.role, test.params, err, test.allowed)
+	}{
+		{"print config", "z-print-config", nil, true},
+		{"install", "install", []string{"zlib:x64-windows", "--dry-run"}, true},
+		{"remove", "remove", []string{"zlib", "--recurse"}, true},
+		{"list", "list", []string{"zlib", "--x-json"}, true},
+		{"unknown command", "version", nil, false},
+		{"debug environment", "install", []string{"--debug-env"}, false},
+		{"binary source", "install", []string{"--binarysource=clear"}, false},
+		{"install root", "install", []string{"--x-install-root=C:/outside"}, false},
+		{"multiline", "list", []string{"zlib\nother"}, false},
+	} {
+		if err := (vcpkgArguments{Args: test.args}).validate(config, test.command); (err == nil) != test.allowed {
+			t.Errorf("%s: %v, allowed=%t", test.name, err, test.allowed)
 		}
 	}
 	config.DryRun = true
-	if _, err := (commandParams{Agent: installer, Tool: "vcpkg", Args: []string{"install", "zlib"}, Ports: []string{"zlib"}}).validate(config); err == nil {
+	if err := (vcpkgArguments{Args: []string{"zlib"}}).validate(config, "install"); err == nil {
 		t.Fatal("dry run permits real installation")
+	}
+	if err := (vcpkgArguments{Args: []string{"zlib", "--dry-run"}}).validate(config, "install"); err != nil {
+		t.Fatalf("dry-run installation rejected: %v", err)
 	}
 	config.DryRun = false
 	config.Scenario = "manifest"
-	if _, err := (commandParams{Agent: installer, Tool: "vcpkg", Args: []string{"remove", "zlib"}, Ports: []string{"zlib"}}).validate(config); err == nil {
+	if err := (vcpkgArguments{Args: []string{"zlib"}}).validate(config, "remove"); err == nil {
 		t.Fatal("manifest removal allowed")
 	}
 }
@@ -571,7 +631,7 @@ func TestVcpkgOutputPreserved(t *testing.T) {
 	if config.Tools["vcpkg"] == "" {
 		t.Skip("vcpkg executable required")
 	}
-	args := append([]string{"version"}, config.vcpkgArgs("", false)...)
+	args := append([]string{"z-print-config"}, config.vcpkgArgs("", false)...)
 	command := exec.Command(config.Tools["vcpkg"], args...)
 	command.Dir = config.Workspace
 	command.Env = config.VcpkgEnv.CommandEnvironment()
@@ -579,7 +639,7 @@ func TestVcpkgOutputPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vcpkg reference: %v\n%s", err, want)
 	}
-	result, err := executeCommand(config, commandParams{Agent: NewEnvironmentDetector(config).name, Tool: "vcpkg", Args: []string{"version"}, Ports: []string{}, Triplet: ""}, context.Background())
+	result, err := runVcpkgCommand(config, "z-print-config", vcpkgArguments{}, copilot.ToolInvocation{ToolName: vcpkgZPrintConfigTool.Name, TraceContext: context.Background()})
 	if err != nil || result.ExitCode != 0 {
 		t.Fatalf("command: %+v %v", result, err)
 	}
@@ -613,22 +673,6 @@ func TestCommandLogKeepsDiagnosticsAndRedactsSecrets(t *testing.T) {
 		t.Fatalf("log = %q", got)
 	}
 }
-func TestCommitRequiresAuthority(t *testing.T) {
-	config := testConfig(t)
-	if config.Tools["git"] == "" {
-		t.Skip("git executable required")
-	}
-	config.WriteScopes = map[string]bool{"ports": true}
-	params := commandParams{Agent: NewBaselineUpdater(config).name, Tool: "git", Args: []string{"commit", "-m", "port update\n\n" + coauthorTrailer}, Ports: []string{"zlib"}}
-	if _, err := params.validate(config); err == nil {
-		t.Fatal("commit without authority allowed")
-	}
-	params.Args = []string{"add", "--", "ports/zlib"}
-	if _, err := params.validate(config); err == nil {
-		t.Fatal("staging without commit authority allowed")
-	}
-}
-
 func TestProductionSourcePolicies(t *testing.T) {
 	data, err := os.ReadFile("vcpkg-agents.go")
 	if err != nil {
@@ -639,6 +683,7 @@ func TestProductionSourcePolicies(t *testing.T) {
 		"chan copilot.ToolInvocation", "(copilot.ToolInvocation, error)", "defer os.Exit", "type agentResult", "type responseWaiter", "type handoffTool", "type commandTool", "type crlfPortScanner",
 		"func send[", "waitForResponse(", "sendStructuredResponse(", "func run(", "Options Options", "EnableSandbox", "activeAgent", "activeMessage", "turns :=", "currentTurn(", "atomic.Pointer[Handoff]", "authorizeRequest", "session.SetTools(", "Agent.GetCurrent(", "Scratch", "createRuntimeDirectories", "config.Cleanup()",
 		"type VcpkgVariableInspector struct", "func inspectVcpkgVariables(", "func scrubbedVcpkgEnvironment(", "func collectSecretValues(", "func isSecretEnvironmentName(", "func withoutDependencyGraph(", "func withoutEnvironmentNames(", "SecretValues",
+		"execute" + "_tool", "type command" + "Params struct", "handleExecute" + "Tool(",
 	} {
 		if bytes.Contains(data, []byte(forbidden)) {
 			t.Errorf("production source contains %q", forbidden)
@@ -651,7 +696,7 @@ func TestProductionSourcePolicies(t *testing.T) {
 		}
 	}
 	for _, required := range []string{
-		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()", "var executeTool = copilot.DefineTool", "handleExecuteTool)",
+		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()", "copilot.DefineTool(\"vcpkg_z_print_config\"", "copilot.DefineTool(\"vcpkg_install\"", "copilot.DefineTool(\"vcpkg_remove\"", "copilot.DefineTool(\"vcpkg_list\"",
 		"type VcpkgEnvironment struct", "func NewVcpkgEnvironment(", "func (environment VcpkgEnvironment) CommandEnvironment(", "func (environment *VcpkgEnvironment) Inspect(", "func (environment VcpkgEnvironment) Scrub(", "func reportCopilotUsageMetrics(", "reportCopilotUsageMetrics(session)",
 	} {
 		if !bytes.Contains(data, []byte(required)) {
@@ -757,21 +802,23 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundExecuteTool := false
-	for _, tool := range metadata.Tools {
-		if tool.Name == executeTool.Name || tool.NamespacedName != nil && *tool.NamespacedName == executeTool.Name {
-			foundExecuteTool = true
-			break
+	for _, want := range []string{vcpkgZPrintConfigTool.Name, vcpkgInstallTool.Name, vcpkgRemoveTool.Name, vcpkgListTool.Name} {
+		found := false
+		for _, tool := range metadata.Tools {
+			if tool.Name == want || tool.NamespacedName != nil && *tool.NamespacedName == want {
+				found = true
+				break
+			}
 		}
-	}
-	if !foundExecuteTool {
-		t.Fatalf("execute_tool is absent from live session metadata: %+v", metadata.Tools)
+		if !found {
+			t.Fatalf("%s is absent from live session metadata: %+v", want, metadata.Tools)
+		}
 	}
 	before, err := filepath.Glob(filepath.Join(config.LogDirectory, "vcpkg-*.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	toolResult, err := session.RPC.Tools.Execute(ctx, &rpc.ToolsExecuteRequest{Name: executeTool.Name, Arguments: map[string]any{"agent": detector.name, "tool": "vcpkg", "args": []string{"version"}, "ports": []string{"zlib"}, "triplet": "x64-windows"}})
+	toolResult, err := session.RPC.Tools.Execute(ctx, &rpc.ToolsExecuteRequest{Name: vcpkgZPrintConfigTool.Name, Arguments: map[string]any{"args": []string{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,7 +827,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(after) <= len(before) {
-		t.Fatalf("live execute_tool did not run vcpkg version: %#v", toolResult)
+		t.Fatalf("live vcpkg_z_print_config did not retain its output: %#v", toolResult)
 	}
 
 	t.Run(planner.name, func(t *testing.T) {
@@ -795,7 +842,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	})
 
 	t.Run(detector.name, func(t *testing.T) {
-		target, handoff, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg version was verified through the live global execute_tool"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
+		target, handoff, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg configuration was verified through vcpkg_z_print_config"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
 		assertLiveHandoff(t, target, "planner", handoff, err)
 	})
 

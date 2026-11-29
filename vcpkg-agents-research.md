@@ -299,7 +299,8 @@ The local type therefore represents **work message plus shared-session baton**. 
 - `Tool` fields: `OverridesBuiltInTool`, `SkipPermission`, `IsTerminal` (a successful call ends the agent turn), `Defer`, `Namespace`. **A `SkipPermission` tool never reaches the permission handler**; only a pre-tool-use deny stops it.
 - An empty `ToolResult.TextResultForLLM` is replaced by a dump of the whole struct. Always set it.
 - `AvailableTools` and `ExcludedTools` both apply; names may be qualified as `builtin:`, `custom:`, `mcp:`.
-- The built-in shell tool is `powershell` on Windows and `bash` elsewhere.
+- A 2026-11-29 metadata probe used SDK v2.0.4 with its matching CLI runtime 1.0.117 and `session.tools.getBuiltinDescriptors`. The relevant built-ins are `view`, `glob`, `grep`, `edit`, `create`, `apply_patch`, `web_fetch`, and Windows `powershell`; the runtime exposes no Git-specific tool. Git and repository scripts therefore use the built-in shell only for roles that require them. `EnableHostGitOperations` is a session behavior option, not a model-facing Git tool.
+- The installed CLI 1.0.115 reports protocol 3 while SDK v2.0.4 requires protocol 4. The SDK bundler resolves CLI 1.0.117; a compatible bundled or externally provisioned runtime is required for live execution.
 
 ### 5.5 Permissions and Hooks (Verified)
 
@@ -307,7 +308,7 @@ The local type therefore represents **work message plus shared-session baton**. 
 - Useful fields: `Read.Path`; `Write.FileName`, `Diff`; `Shell.FullCommandText`, `Commands[].ReadOnly`, `PossiblePaths`, `PossibleURLs`, `HasWriteFileRedirection`; `URL.URL`; `CustomTool.ToolName`, `Args`.
 - A handler error or nil decision becomes `user-not-available`. Runtime rules can also be set live: `RPC.Permissions.Configure`, `ModifyRules`, `SetMode`.
 - Hooks: `OnPreToolUse` (output `PermissionDecision` allow, deny, or ask; `PermissionDecisionReason`; `ModifiedArgs`; `AdditionalContext`), `OnPostToolUse` (`ModifiedResult`), `OnPostToolUseFailure`, `OnUserPromptSubmitted`, `OnSessionStart`, `OnSessionEnd`, `OnErrorOccurred` (`ErrorHandling` retry, skip, abort), `OnAgentStop`, `OnSubagentStart`, `OnSubagentStop`. Agent fields are set for sub-agents only (§5.1).
-- Hooks bind at session creation. The current post-tool hook only redacts secrets and needs no member state.
+- Hooks bind at session creation. The pre-tool hook logs only `ToolName` and denies GitHub token-output commands; the post-tool hook redacts secrets and needs no member state.
 - Added in session 2 (source, v2.0.4): `PreToolUseHookInput.WorkingDirectory` (`cwd`) and `ToolName` let a hook pin the working directory per member. `PermissionRequestShell.Commands[].Identifier` is the executable name the runtime parsed; Go never re-parses shell text. `SessionPermissionOptions.Sandbox *rpc.SandboxConfig` (experimental) carries `UserPolicy.Filesystem{ReadonlyPaths, ReadwritePaths, DeniedPaths}` and `UserPolicy.Network{AllowedHosts}`; Windows uses an AppContainer. `CustomAgentConfig.Hooks map[string][]map[string]any` is declarative and per agent, shape undocumented. `Tool.Idempotent` and `Tool.Exposure: explicit` exist. The spec's Go patterns compiled against these types (`go vet`, `go run`).
 
 ### 5.6 Events and Usage (Verified)
@@ -382,6 +383,8 @@ Only these two pages live under `troubleshoot/`. The guides date from 2024; thei
 4. Closed is not fixed: check `gh issue view <n> --repo microsoft/vcpkg --json stateReason,closedByPullRequestsReferences`. `NOT_PLANNED` with `Stale` means auto-closed.
 5. Discussions: GraphQL `search(type: DISCUSSION)` with keywords.
 6. Port history: the local clone is shallow, so use `gh api "repos/microsoft/vcpkg/commits?path=ports/<port>&since=<ISO>"`.
+
+Before repository discovery, `gh auth status` lists every configured GitHub host and each account's active authentication state. A host with a valid active account is available for GitHub CLI exploration, including GitHub Enterprise; another host's invalid account makes the command exit 1 while preserving the remaining host output. The Environment Detector records these hosts in its evidence for Port Editor. The pre-tool hook denies `gh auth status --show-token`, its `-t` form, and `gh auth token`; tool logs contain only the SDK tool name.
 
 Example queries for a hash mismatch:
 
