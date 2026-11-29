@@ -579,7 +579,7 @@ func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 	if options.Hooks.Handlers == nil || options.Hooks.Handlers.OnPostToolUse == nil || options.Hooks.Handlers.OnPreToolUse == nil {
 		t.Fatal("session hooks must log tool calls and redact tool results")
 	}
-	wantNames := []string{"vcpkg_install", "vcpkg_remove", "vcpkg_list"}
+	wantNames := []string{"vcpkg_install", "vcpkg_remove", "vcpkg_list", "vcpkg_registry_version_update"}
 	if len(options.Tools.Definitions) != len(wantNames) {
 		t.Fatalf("tool definitions = %d, want %d", len(options.Tools.Definitions), len(wantNames))
 	}
@@ -587,7 +587,7 @@ func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 		if tool.Name != wantNames[index] || !tool.SkipPermission || tool.Exposure != copilot.ToolExposureExplicit {
 			t.Errorf("tool definition = %+v", tool)
 		}
-		if strings.Contains(tool.Description, "registered CLI") || !strings.Contains(tool.Description, "vcpkg help") {
+		if strings.Contains(tool.Description, "registered CLI") || tool.Name != "vcpkg_registry_version_update" && !strings.Contains(tool.Description, "vcpkg help") {
 			t.Errorf("%s description does not reflect CLI help: %q", tool.Name, tool.Description)
 		}
 		parameters, err := json.Marshal(tool.Parameters)
@@ -604,6 +604,9 @@ func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 		if !slices.Contains(installer.tools, name) || slices.Contains(detector.tools, name) {
 			t.Errorf("%s exposure does not match agent responsibility", name)
 		}
+	}
+	if !slices.Contains(NewBaselineUpdater(config).tools, registryVersionTool.Name) {
+		t.Fatal("baseline updater lacks the registry version tool")
 	}
 	manifestConfig := *config
 	manifestConfig.Scenario = "manifest"
@@ -628,7 +631,7 @@ func TestBuiltInToolsAndToolUseGuard(t *testing.T) {
 		{"port-doctor", NewPortDoctor(config).tools, false},
 		{"port-editor", NewPortEditor(config).tools, true},
 		{"triplet-editor", NewTripletEditor(config).tools, false},
-		{"baseline-updater", NewBaselineUpdater(config).tools, true},
+		{"baseline-updater", NewBaselineUpdater(config).tools, false},
 	}
 	for _, agent := range agents {
 		if !slices.Contains(agent.tools, "grep") || slices.Contains(agent.tools, "rg") {
@@ -666,8 +669,8 @@ func TestBuiltInToolsAndToolUseGuard(t *testing.T) {
 	if !strings.Contains(output.String(), "name=powershell") || strings.Contains(output.String(), "show-token") || strings.Contains(output.String(), "auth token") {
 		t.Fatalf("tool log contains arguments: %q", output.String())
 	}
-	if !strings.Contains(NewEnvironmentDetector(config).prompt, "gh auth status") || !strings.Contains(NewPortDoctor(config).prompt, "verified GitHub hosts") || !strings.Contains(NewPortEditor(config).prompt, "verified GitHub hosts") {
-		t.Fatal("GitHub host discovery is absent from the responsible agents")
+	if !strings.Contains(NewEnvironmentDetector(config).prompt, "gh auth status") {
+		t.Fatal("GitHub host discovery is absent from environment verification")
 	}
 }
 
@@ -684,6 +687,111 @@ func TestPostToolHookRedactsResult(t *testing.T) {
 	content, contentOK := redacted["content"].(string)
 	if !ok || !contentOK || strings.Contains(content, "HOOK_PROBE_ONLY_FAKE_VALUE") {
 		t.Fatalf("post-tool result = %#v", output.ModifiedResult)
+	}
+}
+
+func TestReadToolHookAllowsOnlyConfiguredRoots(t *testing.T) {
+	workspace := t.TempDir()
+	inside := filepath.Join(workspace, "ports")
+	mustMkdir(t, inside)
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	writeFile(t, outside, "outside")
+	config := &RuntimeConfig{Workspace: workspace, WorkingDirectory: workspace}
+
+	for _, test := range []struct {
+		name  string
+		tool  string
+		args  any
+		allow bool
+	}{
+		{"view inside", "view", map[string]any{"path": filepath.Join(inside, "vcpkg.json")}, true},
+		{"view outside", "view", map[string]any{"path": outside}, false},
+		{"glob wildcard inside", "glob", map[string]any{"paths": []string{workspace}, "pattern": "versions\\**\\*.json"}, true},
+		{"glob escaping pattern", "glob", map[string]any{"paths": []string{workspace}, "pattern": "..\\**\\*"}, false},
+		{"glob outside", "glob", map[string]any{"paths": []string{filepath.Dir(outside)}, "pattern": "*"}, false},
+		{"grep default root", "grep", map[string]any{"pattern": "port"}, true},
+		{"rg outside", "rg", map[string]any{"paths": []string{filepath.Dir(outside)}, "pattern": "port"}, false},
+	} {
+		output, err := config.guardToolUse(copilot.PreToolUseHookInput{ToolName: test.tool, ToolArgs: test.args, WorkingDirectory: workspace}, copilot.HookInvocation{})
+		allowed := output != nil && output.PermissionDecision == "allow"
+		if err != nil || allowed != test.allow {
+			t.Errorf("%s: output = %#v, error = %v", test.name, output, err)
+		}
+	}
+}
+
+func TestReadToolHookAllowsCurrentSessionCheckpoint(t *testing.T) {
+	workspace := t.TempDir()
+	sessionID := "hook-session"
+	config := &RuntimeConfig{Workspace: workspace, WorkingDirectory: workspace}
+	checkpoint := filepath.Join(sessionStateReadRoot(sessionID), "checkpoints", "001-start.md")
+	output, err := config.guardToolUse(copilot.PreToolUseHookInput{
+		SessionID:        sessionID,
+		ToolName:         "view",
+		ToolArgs:         map[string]any{"path": checkpoint},
+		WorkingDirectory: workspace,
+	}, copilot.HookInvocation{})
+	if err != nil || output == nil || output.PermissionDecision != "allow" {
+		t.Fatalf("session checkpoint read = %#v, %v", output, err)
+	}
+}
+
+func TestWriteToolHookAllowsOnlyAuthorizedScenarioRoots(t *testing.T) {
+	workspace := t.TempDir()
+	ports := filepath.Join(workspace, "ports")
+	triplets := filepath.Join(workspace, "triplets")
+	mustMkdir(t, ports)
+	mustMkdir(t, triplets)
+	config := &RuntimeConfig{
+		Workspace:        workspace,
+		WorkingDirectory: workspace,
+		Scenario:         "registry",
+		WriteScopes:      map[string]bool{"ports": true},
+		OverlayTriplets:  []string{triplets},
+	}
+
+	inside := filepath.Join(ports, "agent-local-static", "vcpkg.json")
+	outside := filepath.Join(triplets, "x64-windows.cmake")
+	for _, test := range []struct {
+		name  string
+		path  string
+		allow bool
+	}{
+		{"authorized port patch", inside, true},
+		{"unauthorized triplet patch", outside, false},
+	} {
+		patch := "*** Begin Patch\n*** Add File: " + test.path + "\n+{}\n*** End Patch"
+		output, err := config.guardToolUse(copilot.PreToolUseHookInput{ToolName: "apply_patch", ToolArgs: patch, WorkingDirectory: workspace}, copilot.HookInvocation{})
+		allowed := output != nil && output.PermissionDecision == "allow"
+		if err != nil || allowed != test.allow {
+			t.Errorf("%s: output = %#v, error = %v", test.name, output, err)
+		}
+	}
+}
+
+func TestVerifyRegistryVersionMatchesCommittedPortTree(t *testing.T) {
+	workspace := t.TempDir()
+	port := "agent-version-check"
+	portRoot := filepath.Join(workspace, "ports", port)
+	mustMkdir(t, portRoot)
+	writeFile(t, filepath.Join(portRoot, "vcpkg.json"), `{"name":"agent-version-check","version":"1.0.0"}`)
+	initGitRepository(t, workspace)
+	runGitForTest(t, workspace, "add", "ports")
+	runGitForTest(t, workspace, "commit", "-m", "Add port")
+	tree := strings.TrimSpace(runGitForTest(t, workspace, "rev-parse", "HEAD:ports/"+port))
+
+	recordRoot := filepath.Join(workspace, "versions", "a-")
+	mustMkdir(t, recordRoot)
+	recordPath := filepath.Join(recordRoot, port+".json")
+	writeFile(t, recordPath, fmt.Sprintf(`{"versions":[{"version":"1.0.0","port-version":0,"git-tree":%q}]}`, tree))
+	writeFile(t, filepath.Join(workspace, "versions", "baseline.json"), fmt.Sprintf(`{"default":{%q:{"baseline":"1.0.0","port-version":0}}}`, port))
+	config := &RuntimeConfig{Workspace: workspace, Tools: map[string]string{"git": "git"}}
+	if err := verifyRegistryVersion(config, port, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, recordPath, `{"versions":[{"version":"1.0.0","port-version":0,"git-tree":"mismatch"}]}`)
+	if err := verifyRegistryVersion(config, port, t.Context()); err == nil {
+		t.Fatal("mismatched version git-tree was accepted")
 	}
 }
 
@@ -792,7 +900,7 @@ func TestProductionSourcePolicies(t *testing.T) {
 		}
 	}
 	for _, required := range []string{
-		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()", "copilot.DefineTool(\"vcpkg_install\"", "copilot.DefineTool(\"vcpkg_remove\"", "copilot.DefineTool(\"vcpkg_list\"",
+		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()", "copilot.DefineTool(\"vcpkg_install\"", "copilot.DefineTool(\"vcpkg_remove\"", "copilot.DefineTool(\"vcpkg_list\"", "copilot.DefineTool(\"vcpkg_registry_version_update\"",
 		"type VcpkgEnvironment struct", "func NewVcpkgEnvironment(", "func (environment VcpkgEnvironment) CommandEnvironment(", "func (environment *VcpkgEnvironment) Inspect(", "func (environment VcpkgEnvironment) Scrub(", "func reportCopilotUsageMetrics(", "reportCopilotUsageMetrics(session)",
 	} {
 		if !bytes.Contains(data, []byte(required)) {
@@ -831,6 +939,11 @@ func TestAgentMetadataIsConstructionOnly(t *testing.T) {
 		}
 		if role.description == role.prompt || strings.Count(role.description, ".") != 2 {
 			t.Errorf("%s description must be distinct from its prompt and contain two sentences: %q", role.name, role.description)
+		}
+		for _, roleName := range []string{"Planner", "Environment Detector", "Port Installer", "Port Doctor", "Port Editor", "Triplet Editor", "Baseline Updater"} {
+			if strings.Contains(role.prompt, roleName) {
+				t.Errorf("%s prompt repeats teammate name %q", role.name, roleName)
+			}
 		}
 		if role.definition.Description != role.description || !slices.Equal(role.definition.Tools, role.tools) {
 			t.Errorf("%s definition does not preserve role metadata", role.name)
@@ -894,7 +1007,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{vcpkgInstallTool.Name, vcpkgRemoveTool.Name, vcpkgListTool.Name} {
+	for _, want := range []string{vcpkgInstallTool.Name, vcpkgRemoveTool.Name, vcpkgListTool.Name, registryVersionTool.Name} {
 		found := false
 		for _, tool := range metadata.Tools {
 			if tool.Name == want || tool.NamespacedName != nil && *tool.NamespacedName == want {

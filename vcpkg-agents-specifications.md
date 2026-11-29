@@ -163,6 +163,7 @@ One actor never reads or mutates another actor's state. In particular, Doctor se
 
 - One implementation file, `package main`, standard Go formatting, descriptive identifiers, and context as an explicit dependency.
 - Keep each role struct, constructor, registration method, `Run`, response schema, and private processing method adjacent. Each constructor receives the shared `RuntimeConfig` and initializes `name`, `description`, `prompt`, and `tools`; `runVcpkgAgentTeam` collects the seven definitions from the same role instances it launches. `CustomAgentConfig.Description` receives the concise description, while `Prompt` receives the detailed instructions.
+- Keep prompts to the concrete goal, allowed tools, evidence required, and return conditions. Do not restate teammate or role names in prompt prose; destination names come from the response schema. The CLI `--prompt` is a brief requested-outcome instruction, and Planner extracts ports, triplet, mode, and version/commit intent from it.
 - Use named methods for role behavior. SDK and standard-library callbacks may capture the minimal local values required by their callback APIs. Role aliases that only forward identical arguments are removed.
 - Use SDK types instead of new tool, session, permission, or hook interfaces. Ordinary small helpers for actual repeated work are acceptable; a new general-purpose execution layer is not.
 - Keep command examples short. The ordinary entry is `vcpkg-agents --prompt ...`; add flags for real configuration or trial isolation only. Reuse PowerShell argument splatting for repeated trials instead of adding a new CLI abstraction.
@@ -177,14 +178,14 @@ Structured output selects the next allowed target and carries the typed domain r
 
 Register each role's actual capabilities before work starts. Models execute the tools needed for their goals. Installer owns install execution, including requested dry runs. Detector owns environment, compiler, and authenticated GitHub-host discovery.
 
-The command-specific vcpkg tools fix their subcommands and accept only the additional arguments required by each operation. They return exit metadata separately from the retained log and leave diagnosis to the model.
+The command-specific vcpkg tools fix their subcommands and accept only the additional arguments required by each operation. They return exit metadata separately from the retained log and leave diagnosis to the model. Baseline Updater uses the host-owned `vcpkg_registry_version_update` tool for formatting, port commit, `x-add-version`, per-port/baseline verification, and versions commit; generic PowerShell is not its authority.
 
 Use built-in file/search/edit/web tools where their role permissions allow them. Give an agent only the capabilities it needs. Keep package-manager use to discovery and advice; system installation requires separate user action.
 
 ### 5.2 Hooks and Permissions
 
 - `CustomAgentConfig.Tools` defines role tool visibility. Session creation registers the command-specific vcpkg tools and makes the union of role tool names available; `Agent.Select` applies the selected role's list.
-- The pre-tool hook logs only the tool name and denies GitHub token-output arguments before execution. The post-tool hook redacts secrets from results before they return to the model.
+- The pre-tool hook logs only safe metadata, denies GitHub token-output arguments, auto-allows `view/glob/rg` paths inside configured read roots plus the current SDK session-state folder, and auto-allows scenario-authorized editor patch paths. It also auto-allows the Baseline-only registry version tool. Unknown or escaping paths are denied. The post-tool hook redacts secrets from results before they return to the model.
 - SDK assisted permission mode governs built-in tools. The custom vcpkg tools use `SkipPermission` because their initialized executable, argument, root, and scenario policy is enforced at the handler boundary.
 - `Session.SetTools` can repeatedly replace or remove the custom tools supplied by this connection, but it leaves built-in and MCP tools unchanged and is experimental. Per-handoff replacement adds no capability here because selected custom agents already have distinct `Tools` allowlists.
 - Keep the shared session's workspace distinct from an external manifest's subprocess directory. A duplicate per-role CWD restriction previously blocked a valid Installer handoff.
@@ -195,7 +196,7 @@ Use built-in file/search/edit/web tools where their role permissions allow them.
 
 Planner, Detector, Installer, and Doctor have read-only file access. vcpkg may create its own compiler/build/install artifacts; that does not grant those roles general file-write access. Only explicitly justified transient access probes are initialization work.
 
-Port Editor can edit its authorized target port. Manifest files and existing overlays follow scenario-specific user authorization. New overlay folders require explicit permission. Triplet Editor can edit the authorized overlay triplet, not the built-in copy or an unrelated triplet. Baseline Updater can format and commit the verified requested registry changes.
+Port Editor can edit its authorized target port. Manifest files and existing overlays follow scenario-specific user authorization. New overlay folders require explicit permission. Triplet Editor can edit the authorized overlay triplet, not the built-in copy or an unrelated triplet. Baseline Updater can format and commit the verified requested registry changes only through `vcpkg_registry_version_update`; no generic shell write path is exposed.
 
 Default configuration remains registry `ports,triplets,versions,commit`, or manifest `manifest,overlays`. An explicit `--write` selection narrows the available authority. File-write permission alone never implies permission to create a Git commit. Staging and committing must preserve pre-existing user changes and unrelated index entries.
 
@@ -218,6 +219,7 @@ These are role objectives and acceptance conditions, not permission to reintrodu
 ### 6.1 Detection and Requests
 
 - Use the initialized vcpkg roots with configured overrides. The Environment Detector verifies supporting facts with read-only version and help commands. Registry mode uses classic installation and explicit overlays. Manifest mode honors `--x-manifest-root` and features, with no package arguments.
+- Planner must not infer team capability from its own read-only tools. Every requested port, including a locally absent port, first reaches Port Installer so the vcpkg command establishes the failure before Doctor and Editor repair work.
 - Verify tools by running appropriate version/help commands. Locate the winning overlay, built-in, or community triplet; distinguish host and target facts.
 - Preserve explicit port names, features, versions, target order, and user intent. A successful install of an old version is not a successful update or upstream comparison.
 - Explain unknown ports and unavailable SDKs with actual evidence. Keep pending targets visible. Host/platform limitations are not a reason to widen `supports`, drop a feature, or silently use a different triplet.

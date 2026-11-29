@@ -326,8 +326,15 @@ Hook execution probe (verified 2026-11-30):
 - A second simple run used `go run vcpkg-agents.go --prompt "dry run install zlib on x64-windows" --verbose`. Pre-tool hooks ran for `view` and `powershell`; successful `view` calls also reached `redactToolResult` with the same working directory and empty local-agent fields. The result was not changed when no secret pattern matched.
 - A unit test now calls `redactToolResult` with `{"content":"token=HOOK_PROBE_ONLY_FAKE_VALUE"}` and verifies that post-tool hook output replaces the secret. The live probe therefore establishes callback delivery; the unit test establishes mutation behavior without putting a real secret into the runtime.
 - A final simple run, `go run vcpkg-agents.go --prompt "dry run install zlib on x64-windows" --verbose`, exited 0 and reached `vcpkg_list` plus `vcpkg_install`. Its pre-hook recorded argument field names only: `powershell` `[command description]`, `view` `[path]`, and custom vcpkg tools `[args]`. No argument value was logged. The post-hook ran for successful `view`, `vcpkg_list`, and `vcpkg_install` results.
+- The runtime's `glob` tool can receive `[paths pattern]`, and the search implementation may appear as tool name `rg` rather than `grep`. A read guard must therefore protect both names. A later read test also showed the runtime reading its own checkpoint under `%USERPROFILE%\.copilot\session-state\<SessionID>`; only that exact session folder is now added to the hook's read roots.
+- Port creation exposed `apply_patch` with a raw patch payload rather than a JSON object, so field-name logging reports `[]`. The hook now parses the patch's `*** Add/Update/Delete File:` and `*** Move to:` lines and allows only scenario-authorized targets. Live registry creation reached `Installer -> Doctor -> Editor -> Installer`; apply-patch calls were followed by installer retries. The isolated tree received seven port files.
+- `edit`/`create` remain protected by the same scenario write-root policy, but the successful creation run used `apply_patch`. Generic PowerShell was not auto-approved for write work; Baseline Updater uses a host-owned custom tool instead.
 - Implication: pre/post hook wiring works. A pre-hook can inspect `WorkingDirectory`, `ToolName`, and `ToolArgs` before permission/tool execution, while a post-hook sees the result only after execution. `AgentID` and `AgentType` are not reliable identities for these selected custom agents.
-- Implication: a global read-root guard is feasible now. A role-specific write guard cannot use `AgentID`; it needs either a verified declarative per-agent hook contract or distinct host tools whose names encode the role/policy.
+- Implication: a global read-root guard is feasible and is now implemented. A role-specific write guard cannot use `AgentID`; direct editor writes therefore use scenario roots, while deterministic multi-command version work uses the distinct `vcpkg_registry_version_update` host tool.
+- Runtime `glob` uses `paths` as the search roots and `pattern` as a recursive/search pattern; treating the pattern as part of the filesystem path falsely denied workspace-internal `**` searches. The guard now validates only the resolved `paths`, rejects absolute or `..` glob patterns, and protects tool alias `rg` the same as `grep`.
+- The runtime reads its own `%USERPROFILE%\.copilot\session-state\<SessionID>\checkpoints\...` files. The read hook now permits only the directory that exactly matches the hook's current `SessionID`; it does not broaden this to all Copilot session state.
+- Live Editor creation reached `apply_patch`. Its `ToolArgs` arrived as a raw patch string rather than an object, so the hook had to parse `*** Add/Update/Delete File:` and `*** Move to:` records. It auto-allows the patch only when every target is inside registry `ports`/`triplets` or the applicable manifest/overlay scope. No `apply_patch` post-hook ran while permission was denied; after scoped approval, the port files existed and the installer could proceed.
+- Baseline Updater no longer receives generic PowerShell. `vcpkg_registry_version_update` is explicit-only to that role, validates port/versions/commit scopes, owns format/add-version/git operations, and returns its retained log plus actual port and versions commit hashes.
 
 ### 5.6 Events and Usage (Verified)
 
@@ -595,6 +602,8 @@ Output markers the Port Installer can parse:
 
 Classic mode never rebuilds an installed port, even after its files change. This confirms the ideation's explicit `vcpkg remove` before install (FR-I-3).
 
+Agent-team full install, 2026-11-30: the team received `install zlib on x64-windows` with isolated `buildtrees`, `packages`, and `installed` roots. It ran `vcpkg_list`, `vcpkg_remove`, dry-run install, only-downloads, full install, and a post-install list. The final report was `finished`; host-side verification found `installed/x64-windows/share/ZLIB/...` and the list log contained `zlib:x64-windows` plus `zlib-ng` dependencies. This confirms Planner -> Installer command execution without a human permission step for the fixed custom vcpkg tools.
+
 ### 8.2 Failure Output (Verified)
 
 L2 installs `agent-probe-fail:x64-windows`: exit 1 after 3.3 s.
@@ -677,6 +686,13 @@ Side effect: compiler detection for `arm64-osx` printed `A suitable version of n
 | L8 | `help triplet --overlay-triplets=<dir>` | Adds a section `Overlay Triplets from "<dir>":`. |
 | L9 | `create agent-probe-new <url> --x-builtin-ports-root=<dir>` | Creates `<dir>\agent-probe-new` (not under `D:\vcpkg\ports`), with `portfile.cmake` and `vcpkg.json`. The template computes `SHA512` and uses `vcpkg_download_distfile` with the deprecated `vcpkg_extract_source_archive_ex`. |
 
+Agent-team port creation, 2026-11-30: in a throwaway Git registry, the prompt requested `agent-local-static` 1.0.0 as a vendored CMake source. The observed route was Planner -> Environment Detector -> Planner -> Port Installer -> Port Doctor -> Port Editor -> Port Installer. Editor used `apply_patch`; the result created `LICENSE`, `portfile.cmake`, `vcpkg.json`, `src/CMakeLists.txt`, config, header, and source. Installer then built and installed the port into the isolated installed root. This validates the ideation's missing-port path; creation is not a Planner shortcut.
+
+Two defects were found and corrected:
+
+- Planner initially treated its own read-only tools as the team's complete tool set and blocked. Its prompt now says to send every requested port to Installer first, including locally absent ports.
+- The Editor initially used `version-string` for numeric `1.0.0`. The isolated fixture corrected the field to exercise the version tool, and the Editor prompt now requires the numeric `version` field for future runs.
+
 ### 8.8 Only-Downloads (Verified)
 
 L11: `install --only-downloads zlib-ng:x64-windows` with an empty downloads root. Exit 0, 3 s. Script-only ports install fully. `zlib-ng` stops after its download:
@@ -722,6 +738,33 @@ Consequences:
 - On this host, every version-database command fails until the registry sits on a file system that records ownership, or a `safe.directory` entry reaches vcpkg's git (for example in the system configuration).
 - On a CRLF checkout, `x-add-version` either fails the format check or records a tree that no commit has. The ideation's first commit (port files) makes an exact check possible: the recorded `git-tree` must equal `git rev-parse HEAD:ports/<port>`.
 - `x-ci-verify-versions` is not a valid check for a registry that depends on upstream ports.
+
+Agent-team version update, 2026-11-30: the isolated `agent-local-static` workflow used the dedicated `vcpkg_registry_version_update` host tool. The first attempt proved a commit-order bug: the host committed the port before `x-add-version`, then rejected an unformatted manifest and left a partial commit. The tool now formats the manifest first, stages and commits only when the index contains a real diff, runs `x-add-version`, verifies the per-port version file and baseline against the manifest, verifies the recorded `git-tree` against `HEAD:ports/<port>`, then commits `versions`.
+
+Verified commits in the isolated registry:
+
+- `ab3b262`: initial port tree
+- `0fab48f`: normalized port manifest
+- `3c4d6a2`: baseline update
+- `e2e764f`: per-port version record
+
+Independent verification showed the per-port record's `ebfc430e...` git-tree equals both `0fab48f:ports/agent-local-static` and the final `HEAD` port tree. The idempotent call returned the existing port and versions commits without creating a new commit. Generic Baseline Updater PowerShell was removed; the fixed host tool is now the only version/commit write path exposed to that role.
+
+### 8.12 Agent Team End-to-End Registry Workflow (Verified 2026-11-30)
+
+The isolated run used only a temporary registry and isolated install/build/package roots.
+
+| Stage | Observed route/tool | Result |
+|---|---|---|
+| Full install | Planner -> Installer; `vcpkg_list`, `remove`, dry-run, only-downloads, full install | `zlib:x64-windows` installed; host-side list and files verified |
+| Missing-port creation | Planner -> Installer -> Doctor -> Editor -> Installer | New `agent-local-static` files created with `apply_patch`, then installed |
+| Repair retry | Installer -> Doctor -> Editor -> Installer | Hook approval allowed only authorized port paths; repeated apply-patch attempts were visible in logs |
+| Version baseline | Planner -> Baseline Updater -> `vcpkg_registry_version_update` | Port manifest formatted, per-port record and baseline created, two authorized commit classes verified |
+| Idempotent verification | Planner -> Baseline Updater -> same host tool | `finished`; existing port and versions commits returned, no new commit |
+
+Open limitation: the 3-cycle port repair limit from `MaxPortCycles` is still not enforced in Go. A run with repeated Doctor/Editor failures can continue until manually stopped; this must remain an explicit research gap until the cycle ledger is implemented.
+
+Short-instruction routing, 2026-11-30: `go run vcpkg-agents.go --prompt "dry run zlib x64-windows"` reached `vcpkg_list`/`vcpkg_install --dry-run`, extracted `zlib`, `x64-windows`, and dry-run mode without a detailed role explanation, and returned `finished`. Planner's prompt no longer repeats teammate names; it extracts the requested outcome and preserves it in the handoffs.
 
 ### 8.11 Side Effects of This Session
 

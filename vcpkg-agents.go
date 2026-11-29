@@ -62,7 +62,7 @@ func ParseOptions(args []string) (Options, error) {
 	var overlays, overlayTriplets, writes multiFlag
 	fs := flag.NewFlagSet("vcpkg-agents", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	fs.StringVar(&options.Prompt, "prompt", "", "prompt to drive the team (required)")
+	fs.StringVar(&options.Prompt, "prompt", "", "brief instruction describing the requested outcome (required)")
 	fs.StringVar(&options.Model, "model", defaultModel, "single Copilot model used by all members")
 	fs.BoolVar(&options.Verbose, "verbose", false, "enable DEBUG logging")
 	fs.Var(&overlays, "overlay-ports", "explicit overlay ports folder; repeatable")
@@ -1103,9 +1103,11 @@ func init() {
 	vcpkgInstallTool.SkipPermission = true
 	vcpkgRemoveTool.SkipPermission = true
 	vcpkgListTool.SkipPermission = true
+	registryVersionTool.SkipPermission = true
 	vcpkgInstallTool.Exposure = copilot.ToolExposureExplicit
 	vcpkgRemoveTool.Exposure = copilot.ToolExposureExplicit
 	vcpkgListTool.Exposure = copilot.ToolExposureExplicit
+	registryVersionTool.Exposure = copilot.ToolExposureExplicit
 	if strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe") {
 		return
 	}
@@ -1279,12 +1281,10 @@ type Planner struct {
 func NewPlanner(config *RuntimeConfig) *Planner {
 	const name = "planner"
 	const description = `Coordinates the vcpkg agent team by delegating environment checks, sequencing installations, and judging completion. Returns the final report or routes verified registry changes to baseline maintenance.`
-	const prompt = `Delegate environment detection before planning installs.
-Environment Detector checks availability and configuration. Port Installer performs every install request, including dry runs.
-After receiving environment facts, delegate the requested execution to Port Installer.
-Judge reports against the user's request. Delegate installs by triplet; include original goals and unfinished work.
-After all requested installs have succeeded, delegate verified changed registry ports to Baseline Updater when commits are authorized.
-For manifest failures, judge the Doctor's report. Final reports cite actual logs and distinguish the requested version from an installed older version.`
+	const prompt = `Extract a concise goal from the user's instruction: requested ports or specs, triplet, dry-run/full mode, scenario, and version/commit intent. Preserve that goal in each handoff.
+Request environment verification first when needed. Then route every requested port to the installation destination, even when the port is absent locally; actual vcpkg failure is the evidence for repair.
+Keep the remaining work and requested version/triplet in each handoff. Return final output only from command logs and verified records.
+After successful installs, route authorized registry version work to the commit destination.`
 	tools := []string{"view", "glob", "grep"}
 	return &Planner{name: name, description: description, prompt: prompt, tools: tools}
 }
@@ -1421,12 +1421,9 @@ type EnvironmentDetector struct {
 func NewEnvironmentDetector(config *RuntimeConfig) *EnvironmentDetector {
 	const name = "environment-detector"
 	const description = `Discovers vcpkg paths, tools, triplets, environment variables, permissions, and host facts. Reports verified read-only environment evidence to the requesting agent.`
-	const prompt = `Verify the initialized availability and configuration facts with read-only commands and the read tools. Port Installer owns vcpkg install, including install --dry-run; return the facts so Planner can dispatch it.
-Locate ports and triplets, inspect the requested host/target toolchains and relevant project configuration, and run version probes.
-When gh is available, run gh auth status and report each configured GitHub host and its active authentication state. Repository discovery uses hosts with a valid active account, including GitHub Enterprise hosts.
-Report actual vcpkg diagnostics and distinguish verified compiler facts from unavailable probes.
-Distinguish missing SDKs from tools vcpkg can acquire. Cache problems are warnings.
-Return environment facts to Planner, or host facts to Triplet Editor when it requested them.`
+	const prompt = `Verify only the facts needed for the goal: roots, scenario, ports, overlays, triplets, tools, environment variables, and host/target availability. Use read-only commands.
+Run version/help probes. Preserve exact vcpkg diagnostics. If gh is available, run gh auth status and report host state without tokens.
+Return concise facts, blockers, evidence paths, and any explicitly requested host details. Do not install or edit.`
 	tools := []string{"view", "glob", "grep", "powershell"}
 	return &EnvironmentDetector{name: name, description: description, prompt: prompt, tools: tools}
 }
@@ -1527,14 +1524,9 @@ type PortInstaller struct {
 func NewPortInstaller(config *RuntimeConfig) *PortInstaller {
 	const name = "port-installer"
 	const description = `Executes ordered vcpkg list, remove, dry-run, download, and install operations for requested ports. Reports completed work to Planner and sends failures with logs to Port Doctor.`
-	const prompt = `Perform the requested installations with vcpkg_list, vcpkg_remove and vcpkg_install.
-Handle one port at a time in arrival order. Run vcpkg list; in registry mode explicitly remove an installed port before reinstalling it.
-Remove takes base port names. Installation retains feature-qualified specs. Manifest mode uses its manifest and skips remove.
-For each request run install --dry-run, then --only-downloads, then the full install. A requested dry run stops after --dry-run.
-On success resume the remaining ports. On failure transfer the exact spec, triplet, exit code and vcpkg log paths to Port Doctor.
-Preserve the remaining requests in that goal. After an Editor retry, retry that port before continuing.
-After a triplet change, reinstall every requested port affected by its ABI. File changes belong to the editor roles.
-When the entire request is accounted for, return all outcomes and evidence to Planner.`
+	const prompt = `Use vcpkg_list, vcpkg_remove, and vcpkg_install to execute the exact spec and triplet in order.
+Registry: list, remove when needed, dry-run, only-downloads, full install. Manifest: skip remove. A requested dry run stops after dry-run.
+On failure return the exact spec, triplet, exit code, and log. On success continue remaining work. Preserve features and requested versions.`
 	tools := []string{"view", "glob", "grep", "vcpkg_list", "vcpkg_install"}
 	if config.Scenario == "registry" {
 		tools = append(tools, "vcpkg_remove")
@@ -1638,13 +1630,9 @@ type PortDoctor struct {
 func NewPortDoctor(config *RuntimeConfig) *PortDoctor {
 	const name = "port-doctor"
 	const description = `Diagnoses vcpkg configuration, toolchain, build, installation, and dependency failures from evidence. Routes an actionable repair goal to the appropriate editor or a supported blocker to Planner.`
-	const prompt = `Read the reported logs and relevant sources before diagnosing.
-Research build configuration, toolchain, installation and miscellaneous causes with evidence.
-Read official troubleshooting documentation and search existing upstream issues and fixes with available read-only sources.
-For port creation, preserve verified GitHub hosts so Port Editor can locate the upstream repository, including GitHub Enterprise.
-For registry repairs, transfer exactly one target port to Port Editor or its triplet to Triplet Editor.
-For a new dependency, name the new port. Return manifest failures and unavailable SDK evidence to Planner.
-Separate facts from interpretations, cite sources and preserve vcpkg's actual diagnostic text. Use read-only access.`
+	const prompt = `Diagnose the exact failure from logs and sources. Separate facts from interpretation and preserve the diagnostic text.
+Return one actionable repair goal and target file for a port or triplet, or a blocker when repair is not authorized.
+For a missing port, specify a minimal creation plan and the required version/install constraints. Use read-only access.`
 	tools := []string{"view", "glob", "grep", "web_fetch", "mcp:microsoft-learn-microsoft_docs_search", "mcp:microsoft-learn-microsoft_docs_fetch"}
 	return &PortDoctor{name: name, description: description, prompt: prompt, tools: tools}
 }
@@ -1750,11 +1738,9 @@ type PortEditor struct {
 func NewPortEditor(config *RuntimeConfig) *PortEditor {
 	const name = "port-editor"
 	const description = `Repairs or creates the target vcpkg port, including manifests, portfiles, and patches. Returns verified file changes to Port Installer for retry.`
-	const prompt = `Fix the target port in the goal, using existing ports and repository guides as references.
-For new ports, use the verified GitHub hosts from environment evidence to locate upstream repositories and files, then create the required port files. Verify source provenance and its SHA512 before changing the manifest.
-Create patches from the relevant source tree and write them to the target port. Preserve retained source inputs and verify each patch with git apply.
-Bump port-version once when needed.
-After a verified change, return the original failed spec, triplet, changed paths and remaining requests to Port Installer.`
+	const prompt = `Apply the exact repair or creation goal. Use existing ports and repository guides as references; stay inside the authorized target.
+Verify source and patch evidence. Use the numeric version field for values such as 1.0.0. Bump port-version only when needed.
+Return the original spec, changed paths, verification, and remaining work for retry.`
 	tools := []string{"view", "glob", "grep", "edit", "create", "apply_patch", "web_fetch", "powershell"}
 	return &PortEditor{name: name, description: description, prompt: prompt, tools: tools}
 }
@@ -1834,10 +1820,8 @@ type TripletEditor struct {
 func NewTripletEditor(config *RuntimeConfig) *TripletEditor {
 	const name = "triplet-editor"
 	const description = `Evaluates and edits the target vcpkg triplet using host facts and official guidance. Returns affected ports to Planner for ABI-aware reinstallation.`
-	const prompt = `Read the triplet in the goal and official vcpkg documentation.
-Edit its writable overlay copy. Request host facts from Environment Detector when required.
-Evaluate ABI consequences. After editing, return every affected requested port to Planner for reinstallation, preserving features.
-When available facts and permissions support a blocker, return its evidence to Planner.`
+	const prompt = `Apply the exact triplet goal to the authorized writable overlay copy. Verify against official vcpkg guidance.
+Request host facts only when needed. Return affected specs for reinstallation, preserving features, or return a blocker with evidence.`
 	tools := []string{"view", "glob", "grep", "edit", "create", "apply_patch", "web_fetch", "mcp:microsoft-learn-microsoft_docs_search", "mcp:microsoft-learn-microsoft_docs_fetch"}
 	return &TripletEditor{name: name, description: description, prompt: prompt, tools: tools}
 }
@@ -1938,14 +1922,9 @@ type BaselineUpdater struct {
 func NewBaselineUpdater(config *RuntimeConfig) *BaselineUpdater {
 	const name = "baseline-updater"
 	const description = `Formats verified registry port changes and updates their version records. Creates the authorized local commit pair per port and reports the evidence to Planner.`
-	const prompt = `Update registry baselines after verified installs.
-Use the repository's registry-format.ps1 and registry-add-version.ps1 guidance or equivalent vcpkg commands.
-For each changed port, format it, create one local port commit, update the version database and create one local versions commit.
-Keep each port separate, dependencies first. Verify the recorded git-tree against the port commit.
-Stage the requested port and its version files. Preserve existing user changes and local commit history. Keep operations local.
-Every commit message must contain the required Co-authored-by trailer from the initialized facts.
-Then return the commit hashes and verification evidence to Planner.`
-	tools := []string{"view", "glob", "grep", "powershell"}
+	const prompt = `For each verified changed port, call vcpkg_registry_version_update once.
+Return its port commit, versions commit, and retained log. If unchanged, return existing verified commits; do not retry the same update.`
+	tools := []string{"view", "glob", "grep", "vcpkg_registry_version_update"}
 	return &BaselineUpdater{name: name, description: description, prompt: prompt, tools: tools}
 }
 
@@ -2021,12 +2000,25 @@ type vcpkgCommandResult struct {
 	ExitCode int    `json:"exitCode"`
 	Log      string `json:"log"`
 }
+type registryVersionUpdateParams struct {
+	Port string `json:"port" jsonschema:"Exact registry port name to add to the version database."`
+}
+type registryVersionUpdateResult struct {
+	PortCommit    string `json:"portCommit"`
+	VersionCommit string `json:"versionCommit"`
+	Log           string `json:"log"`
+}
 
 var (
-	vcpkgInstallTool = copilot.DefineTool("vcpkg_install", "Installs a package. Pass package specifications and options accepted by vcpkg help install; initialized roots, overlays and manifest settings are supplied automatically.", handleVcpkgInstall)
-	vcpkgRemoveTool  = copilot.DefineTool("vcpkg_remove", "Uninstalls a package. Pass package specifications and options accepted by vcpkg help remove; this tool is available only for registry work.", handleVcpkgRemove)
-	vcpkgListTool    = copilot.DefineTool("vcpkg_list", "Lists installed libraries. Pass an optional filter and options accepted by vcpkg help list; initialized roots and manifest settings are supplied automatically.", handleVcpkgList)
+	vcpkgInstallTool    = copilot.DefineTool("vcpkg_install", "Installs a package. Pass package specifications and options accepted by vcpkg help install; initialized roots, overlays and manifest settings are supplied automatically.", handleVcpkgInstall)
+	vcpkgRemoveTool     = copilot.DefineTool("vcpkg_remove", "Uninstalls a package. Pass package specifications and options accepted by vcpkg help remove; this tool is available only for registry work.", handleVcpkgRemove)
+	vcpkgListTool       = copilot.DefineTool("vcpkg_list", "Lists installed libraries. Pass an optional filter and options accepted by vcpkg help list; initialized roots and manifest settings are supplied automatically.", handleVcpkgList)
+	registryVersionTool = copilot.DefineTool("vcpkg_registry_version_update", "Commits one changed port, updates its vcpkg version records, verifies the records, and commits them. The host fixes roots and file scopes.", handleRegistryVersionUpdate)
 )
+
+func handleRegistryVersionUpdate(params registryVersionUpdateParams, invocation copilot.ToolInvocation) (registryVersionUpdateResult, error) {
+	return runRegistryVersionUpdate(configuration, params, invocation)
+}
 
 func handleVcpkgInstall(params vcpkgArguments, invocation copilot.ToolInvocation) (vcpkgCommandResult, error) {
 	return runVcpkgCommand(configuration, "install", params, invocation)
@@ -2078,6 +2070,182 @@ func runVcpkgCommand(config *RuntimeConfig, subcommand string, params vcpkgArgum
 	}
 	return result, err
 }
+
+func runRegistryVersionUpdate(config *RuntimeConfig, params registryVersionUpdateParams, invocation copilot.ToolInvocation) (registryVersionUpdateResult, error) {
+	if config == nil {
+		return registryVersionUpdateResult{}, errors.New("runtime configuration is unavailable")
+	}
+	if config.Scenario != "registry" || !config.WriteScopes["ports"] || !config.WriteScopes["versions"] || !config.WriteScopes["commit"] {
+		return registryVersionUpdateResult{}, errors.New("registry port, versions, and commit write scopes are required")
+	}
+	if config.DryRun {
+		return registryVersionUpdateResult{}, errors.New("registry version updates are unavailable in dry-run mode")
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+_.-]*$`).MatchString(params.Port) {
+		return registryVersionUpdateResult{}, errors.New("invalid registry port name")
+	}
+	portPath := filepath.Join("ports", params.Port)
+	versionsPath := "versions"
+	if !isDir(filepath.Join(config.Workspace, portPath)) {
+		return registryVersionUpdateResult{}, errors.New("registry port does not exist: " + params.Port)
+	}
+	ctx := invocation.TraceContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	file, err := os.CreateTemp(config.LogDirectory, "registry-version-*.log")
+	if err != nil {
+		return registryVersionUpdateResult{}, err
+	}
+	logPath := file.Name()
+	defer file.Close()
+	run := func(name string, args ...string) error {
+		command := exec.CommandContext(ctx, name, args...)
+		command.Dir = config.Workspace
+		command.Env = config.VcpkgEnv.CommandEnvironment()
+		output, commandErr := command.CombinedOutput()
+		_, _ = fmt.Fprintf(file, "%s %s\n%s\n", name, strings.Join(args, " "), redactText(string(output)))
+		return commandErr
+	}
+
+	if err := run(config.Tools["vcpkg"], "format-manifest", filepath.Join(config.Workspace, portPath, "vcpkg.json"), "--vcpkg-root="+config.Roots.Vcpkg); err != nil {
+		return registryVersionUpdateResult{Log: logPath}, fmt.Errorf("format port manifest: %w", err)
+	}
+	status, err := exec.CommandContext(ctx, config.Tools["git"], "-C", config.Workspace, "status", "--porcelain", "--", portPath).CombinedOutput()
+	if err != nil {
+		return registryVersionUpdateResult{Log: logPath}, fmt.Errorf("inspect port changes: %w: %s", err, redactText(string(status)))
+	}
+	if len(bytes.TrimSpace(status)) != 0 {
+		if err := run(config.Tools["git"], "-C", config.Workspace, "add", "--", portPath); err != nil {
+			return registryVersionUpdateResult{Log: logPath}, fmt.Errorf("stage port: %w", err)
+		}
+		staged, stagedErr := exec.CommandContext(ctx, config.Tools["git"], "-C", config.Workspace, "diff", "--cached", "--name-only", "--", portPath).CombinedOutput()
+		_, _ = fmt.Fprintf(file, "%s -C %s diff --cached --name-only -- %s\n%s\n", config.Tools["git"], config.Workspace, portPath, redactText(string(staged)))
+		if stagedErr != nil {
+			return registryVersionUpdateResult{Log: logPath}, fmt.Errorf("inspect staged port: %w", stagedErr)
+		}
+		if len(bytes.TrimSpace(staged)) != 0 {
+			portMessage := fmt.Sprintf("Add %s port\n\n%s", params.Port, coauthorTrailer)
+			if err := run(config.Tools["git"], "-C", config.Workspace, "commit", "-m", portMessage, "--", portPath); err != nil {
+				return registryVersionUpdateResult{Log: logPath}, fmt.Errorf("commit port: %w", err)
+			}
+		}
+	}
+	portCommit, err := exec.CommandContext(ctx, config.Tools["git"], "-C", config.Workspace, "log", "-1", "--format=%H", "--", portPath).Output()
+	if err != nil {
+		return registryVersionUpdateResult{Log: logPath}, err
+	}
+	if err := run(config.Tools["vcpkg"],
+		"x-add-version", params.Port,
+		"--overwrite-version",
+		"--vcpkg-root="+config.Roots.Vcpkg,
+		"--x-builtin-ports-root="+filepath.Join(config.Workspace, "ports"),
+		"--x-builtin-registry-versions-dir="+filepath.Join(config.Workspace, versionsPath),
+	); err != nil {
+		return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, fmt.Errorf("update versions: %w", err)
+	}
+	versionStatus, err := exec.CommandContext(ctx, config.Tools["git"], "-C", config.Workspace, "status", "--porcelain", "--", versionsPath).CombinedOutput()
+	if err != nil {
+		return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, fmt.Errorf("inspect version changes: %w", err)
+	}
+	if len(bytes.TrimSpace(versionStatus)) == 0 {
+		if err := verifyRegistryVersion(config, params.Port, ctx); err != nil {
+			return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, err
+		}
+		existingVersionCommit, logErr := exec.CommandContext(ctx, config.Tools["git"], "-C", config.Workspace, "log", "-1", "--format=%H", "--", versionsPath).Output()
+		if logErr != nil {
+			return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, fmt.Errorf("find existing versions commit: %w", logErr)
+		}
+		return registryVersionUpdateResult{PortCommit: strings.TrimSpace(string(portCommit)), VersionCommit: strings.TrimSpace(string(existingVersionCommit)), Log: logPath}, nil
+	}
+	if err := verifyRegistryVersion(config, params.Port, ctx); err != nil {
+		return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, err
+	}
+	if err := run(config.Tools["git"], "-C", config.Workspace, "add", "--", versionsPath); err != nil {
+		return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, fmt.Errorf("stage versions: %w", err)
+	}
+	versionMessage := fmt.Sprintf("Update %s versions\n\n%s", params.Port, coauthorTrailer)
+	if err := run(config.Tools["git"], "-C", config.Workspace, "commit", "-m", versionMessage, "--", versionsPath); err != nil {
+		return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, fmt.Errorf("commit versions: %w", err)
+	}
+	versionCommit, err := exec.CommandContext(ctx, config.Tools["git"], "-C", config.Workspace, "log", "-1", "--format=%H", "--", versionsPath).Output()
+	if err != nil {
+		return registryVersionUpdateResult{Log: logPath, PortCommit: strings.TrimSpace(string(portCommit))}, err
+	}
+	return registryVersionUpdateResult{PortCommit: strings.TrimSpace(string(portCommit)), VersionCommit: strings.TrimSpace(string(versionCommit)), Log: logPath}, nil
+}
+
+func verifyRegistryVersion(config *RuntimeConfig, port string, ctx context.Context) error {
+	workspace := config.Workspace
+	manifestData, err := os.ReadFile(filepath.Join(workspace, "ports", port, "vcpkg.json"))
+	if err != nil {
+		return fmt.Errorf("read port manifest: %w", err)
+	}
+	var manifest struct {
+		Version       string `json:"version"`
+		VersionString string `json:"version-string"`
+		PortVersion   int    `json:"port-version"`
+	}
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		return fmt.Errorf("decode port manifest: %w", err)
+	}
+	version := firstNonEmpty(manifest.Version, manifest.VersionString)
+	if version == "" {
+		return errors.New("port manifest has no version")
+	}
+	recordPath := filepath.Join(workspace, "versions", string(port[0])+"-", port+".json")
+	recordData, err := os.ReadFile(recordPath)
+	if err != nil {
+		return fmt.Errorf("read per-port version record: %w", err)
+	}
+	var record struct {
+		Versions []struct {
+			GitTree       string `json:"git-tree"`
+			Version       string `json:"version"`
+			VersionString string `json:"version-string"`
+			PortVersion   int    `json:"port-version"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(recordData, &record); err != nil {
+		return fmt.Errorf("decode per-port version record: %w", err)
+	}
+	tree, err := exec.CommandContext(ctx, config.Tools["git"], "-C", workspace, "rev-parse", "HEAD:"+filepath.ToSlash(filepath.Join("ports", port))).Output()
+	if err != nil {
+		return fmt.Errorf("resolve committed port tree: %w", err)
+	}
+	committedTree := strings.TrimSpace(string(tree))
+	foundRecord := false
+	for _, candidate := range record.Versions {
+		if firstNonEmpty(candidate.Version, candidate.VersionString) == version && candidate.PortVersion == manifest.PortVersion {
+			foundRecord = true
+			if candidate.GitTree != committedTree {
+				return fmt.Errorf("version git-tree %s differs from committed port tree %s", candidate.GitTree, committedTree)
+			}
+		}
+	}
+	if !foundRecord {
+		return errors.New("per-port version record does not contain the current version")
+	}
+	baselineData, err := os.ReadFile(filepath.Join(workspace, "versions", "baseline.json"))
+	if err != nil {
+		return fmt.Errorf("read baseline: %w", err)
+	}
+	var baseline struct {
+		Default map[string]struct {
+			Baseline    string `json:"baseline"`
+			PortVersion int    `json:"port-version"`
+		} `json:"default"`
+	}
+	if err := json.Unmarshal(baselineData, &baseline); err != nil {
+		return fmt.Errorf("decode baseline: %w", err)
+	}
+	selected := baseline.Default[port]
+	if selected.Baseline != version || selected.PortVersion != manifest.PortVersion {
+		return errors.New("baseline does not select the current port version")
+	}
+	return nil
+}
+
 func (params vcpkgArguments) validate(config *RuntimeConfig, subcommand string) error {
 	if config.Tools["vcpkg"] == "" {
 		return errors.New("vcpkg executable is unavailable")
@@ -2133,16 +2301,229 @@ func guardToolUse(input copilot.PreToolUseHookInput, _ copilot.HookInvocation) (
 	if strings.Contains(command, "--show-token") || strings.Contains(command, "gh auth token") || strings.Contains(command, "gh.exe auth token") || authStatus && strings.Contains(command, " -t") {
 		return &copilot.PreToolUseHookOutput{PermissionDecision: "deny", PermissionDecisionReason: "GitHub authentication status is limited to host and account metadata"}, nil
 	}
+	slog.Debug("pre-tool shell command", "tool", input.ToolName, "command", redactText(command))
 	return nil, nil
 }
 
-func hookArgumentFields(arguments any) []string {
+func (config *RuntimeConfig) guardToolUse(input copilot.PreToolUseHookInput, invocation copilot.HookInvocation) (*copilot.PreToolUseHookOutput, error) {
+	result, err := guardToolUse(input, invocation)
+	if err != nil || result != nil {
+		return result, err
+	}
+	paths, protected := readToolPaths(input)
+	if protected {
+		if len(paths) == 0 {
+			return &copilot.PreToolUseHookOutput{PermissionDecision: "deny", PermissionDecisionReason: "file read path is missing or invalid"}, nil
+		}
+		roots := configReadRoots(config)
+		if root := sessionStateReadRoot(input.SessionID); root != "" {
+			roots = append(roots, root)
+		}
+		for _, path := range paths {
+			if !insideAny(path, roots) {
+				slog.Debug("denied file read", "tool", input.ToolName, "path", path, "roots", roots)
+				return &copilot.PreToolUseHookOutput{PermissionDecision: "deny", PermissionDecisionReason: "file read is outside configured roots"}, nil
+			}
+		}
+		return &copilot.PreToolUseHookOutput{PermissionDecision: "allow"}, nil
+	}
+
+	paths, protected = writeToolPaths(input)
+	if protected {
+		if len(paths) == 0 {
+			return &copilot.PreToolUseHookOutput{PermissionDecision: "deny", PermissionDecisionReason: "file write path is missing or invalid"}, nil
+		}
+		for _, path := range paths {
+			if !config.writePathAllowed(path) {
+				slog.Debug("denied file write", "tool", input.ToolName, "path", path)
+				return &copilot.PreToolUseHookOutput{PermissionDecision: "deny", PermissionDecisionReason: "file write is outside authorized scope"}, nil
+			}
+		}
+		return &copilot.PreToolUseHookOutput{PermissionDecision: "allow"}, nil
+	}
+	if input.ToolName == "vcpkg_registry_version_update" && config.Scenario == "registry" && config.WriteScopes["ports"] && config.WriteScopes["versions"] && config.WriteScopes["commit"] {
+		return &copilot.PreToolUseHookOutput{PermissionDecision: "allow"}, nil
+	}
+	return nil, nil
+}
+
+func sessionStateReadRoot(sessionID string) string {
+	if sessionID == "" || filepath.Base(sessionID) != sessionID || sessionID == "." || sessionID == ".." {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".copilot", "session-state", sessionID)
+}
+
+func readToolPaths(input copilot.PreToolUseHookInput) ([]string, bool) {
+	arguments := hookArguments(input.ToolArgs)
+	switch input.ToolName {
+	case "view":
+		path, ok := arguments["path"].(string)
+		if !ok || strings.TrimSpace(path) == "" {
+			return nil, true
+		}
+		return []string{resolveHookPath(input.WorkingDirectory, path)}, true
+	case "glob":
+		paths := hookPaths(arguments)
+		if len(paths) == 0 {
+			paths = []string{input.WorkingDirectory}
+		}
+		pattern, _ := arguments["pattern"].(string)
+		if globPatternEscapes(pattern) {
+			return nil, true
+		}
+		for index, path := range paths {
+			paths[index] = resolveHookPath(input.WorkingDirectory, path)
+		}
+		return paths, true
+	case "grep", "rg":
+		paths := hookPaths(arguments)
+		if len(paths) == 0 {
+			paths = []string{input.WorkingDirectory}
+		}
+		for index, path := range paths {
+			paths[index] = resolveHookPath(input.WorkingDirectory, path)
+		}
+		return paths, true
+	default:
+		return nil, false
+	}
+}
+
+func globPatternEscapes(pattern string) bool {
+	if filepath.IsAbs(pattern) {
+		return true
+	}
+	for _, segment := range strings.FieldsFunc(pattern, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func writeToolPaths(input copilot.PreToolUseHookInput) ([]string, bool) {
+	arguments := hookArguments(input.ToolArgs)
+	switch input.ToolName {
+	case "create", "edit":
+		paths := hookPaths(arguments)
+		for index, path := range paths {
+			paths[index] = resolveHookPath(input.WorkingDirectory, path)
+		}
+		return paths, true
+	case "apply_patch":
+		patch := hookText(input.ToolArgs)
+		var paths []string
+		for _, line := range strings.Split(patch, "\n") {
+			line = strings.TrimSpace(line)
+			for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "} {
+				if strings.HasPrefix(line, prefix) {
+					paths = append(paths, resolveHookPath(input.WorkingDirectory, strings.TrimPrefix(line, prefix)))
+				}
+			}
+		}
+		return uniqueStrings(paths), true
+	default:
+		return nil, false
+	}
+}
+
+func (config *RuntimeConfig) writePathAllowed(path string) bool {
+	switch config.Scenario {
+	case "manifest":
+		if config.WriteScopes["manifest"] {
+			for _, name := range []string{"vcpkg.json", "vcpkg-configuration.json"} {
+				if samePath(path, filepath.Join(config.ManifestRoot, name)) {
+					return true
+				}
+			}
+		}
+		if config.WriteScopes["overlays"] && insideAny(path, append(append([]string(nil), config.OverlayPorts...), config.OverlayTriplets...)) {
+			return true
+		}
+		return config.WriteScopes["create-overlays"] && insideAny(path, []string{filepath.Join(config.Workspace, "ports"), filepath.Join(config.Workspace, "triplets")})
+	default:
+		var roots []string
+		if config.WriteScopes["ports"] {
+			roots = append(roots, filepath.Join(config.Workspace, "ports"))
+		}
+		if config.WriteScopes["triplets"] {
+			roots = append(roots, filepath.Join(config.Workspace, "triplets"))
+			roots = append(roots, config.OverlayTriplets...)
+		}
+		return insideAny(path, roots)
+	}
+}
+
+func hookArguments(arguments any) map[string]any {
 	data, err := json.Marshal(arguments)
 	if err != nil {
 		return nil
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+	var values map[string]any
+	if err := json.Unmarshal(data, &values); err != nil {
+		return nil
+	}
+	return values
+}
+
+func hookText(arguments any) string {
+	if value, ok := arguments.(string); ok {
+		return value
+	}
+	if value, ok := arguments.([]byte); ok {
+		return string(value)
+	}
+	data, err := json.Marshal(arguments)
+	if err == nil {
+		var value string
+		if err := json.Unmarshal(data, &value); err == nil {
+			return value
+		}
+	}
+	values := hookArguments(arguments)
+	for _, name := range []string{"patch", "input", "content"} {
+		if value, ok := values[name].(string); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+func hookPaths(arguments map[string]any) []string {
+	var paths []string
+	if value, ok := arguments["path"].(string); ok && value != "" {
+		paths = append(paths, value)
+	}
+	switch values := arguments["paths"].(type) {
+	case string:
+		if values != "" {
+			paths = append(paths, values)
+		}
+	case []any:
+		for _, value := range values {
+			if path, ok := value.(string); ok && path != "" {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
+}
+
+func resolveHookPath(workingDirectory, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(workingDirectory, path)
+}
+
+func hookArgumentFields(arguments any) []string {
+	object := hookArguments(arguments)
+	if object == nil {
 		return nil
 	}
 	fields := make([]string, 0, len(object))
@@ -2159,7 +2540,7 @@ func sessionOptions(config *RuntimeConfig, options Options, definitions []copilo
 		available = append(available, agent.Tools...)
 	}
 	facts, _ := json.Marshal(map[string]any{"scenario": config.Scenario, "workspace": config.Workspace, "manifestRoot": config.ManifestRoot, "roots": config.Roots, "overlayPorts": config.OverlayPorts, "overlayTriplets": config.OverlayTriplets, "tools": config.Tools, "variables": config.Variables, "warnings": config.Warnings, "blockers": config.Blockers, "writePermissions": config.WriteScopes, "logDirectory": config.LogDirectory, "coauthorTrailer": coauthorTrailer, "maxPortCycles": options.MaxPortCycles, "maxTripletEdits": options.MaxTripletEdits, "userRequest": options.Prompt})
-	return &copilot.CreateSessionOptions{ClientName: "vcpkg-agents", Model: options.Model, WorkingDirectory: config.Workspace, EnableConfigDiscovery: copilot.Bool(false), Filesystem: copilot.CreateSessionFilesystemOptions{TrustWorkingDirectory: copilot.WorkingDirectoryTrustSession, AdditionalDirectories: configReadRoots(config)}, Instructions: copilot.CreateSessionInstructionOptions{OnDemandDiscovery: copilot.Bool(false), SkipCustomInstructions: copilot.Bool(true)}, Hooks: copilot.SessionHookOptions{EnableRepositoryHooks: copilot.Bool(false), Handlers: &copilot.SessionHooks{OnPreToolUse: guardToolUse, OnPostToolUse: config.redactToolResult}}, Git: copilot.SessionGitOptions{EnableHostGitOperations: copilot.Bool(false), CoauthorEnabled: copilot.Bool(false)}, Skills: copilot.SessionSkillOptions{Enabled: copilot.Bool(false), IncludedBuiltinSkills: []string{}}, Agents: copilot.SessionAgentOptions{Definitions: definitions, Selected: "planner", LocalDiscoveryOnly: copilot.Bool(true), IncludedBuiltinAgents: []string{}}, Tools: copilot.SessionToolOptions{Definitions: []copilot.Tool{vcpkgInstallTool, vcpkgRemoveTool, vcpkgListTool}, AvailableTools: uniqueStrings(available)}, Permissions: copilot.SessionPermissionOptions{Mode: rpc.PermissionModeAssisted}, MCP: copilot.SessionMCPOptions{Servers: map[string]copilot.MCPServerConfig{microsoftLearnMCPName: copilot.MCPHTTPServerConfig{URL: "https://learn.microsoft.com/api/mcp", Tools: []string{"microsoft_docs_search", "microsoft_docs_fetch"}}}}, SystemMessage: &copilot.SystemMessageConfig{Mode: "append", Content: sharedInstructions + "\nInitialized facts:\n" + redactText(string(facts))}}
+	return &copilot.CreateSessionOptions{ClientName: "vcpkg-agents", Model: options.Model, WorkingDirectory: config.Workspace, EnableConfigDiscovery: copilot.Bool(false), Filesystem: copilot.CreateSessionFilesystemOptions{TrustWorkingDirectory: copilot.WorkingDirectoryTrustSession, AdditionalDirectories: configReadRoots(config)}, Instructions: copilot.CreateSessionInstructionOptions{OnDemandDiscovery: copilot.Bool(false), SkipCustomInstructions: copilot.Bool(true)}, Hooks: copilot.SessionHookOptions{EnableRepositoryHooks: copilot.Bool(false), Handlers: &copilot.SessionHooks{OnPreToolUse: config.guardToolUse, OnPostToolUse: config.redactToolResult}}, Git: copilot.SessionGitOptions{EnableHostGitOperations: copilot.Bool(false), CoauthorEnabled: copilot.Bool(false)}, Skills: copilot.SessionSkillOptions{Enabled: copilot.Bool(false), IncludedBuiltinSkills: []string{}}, Agents: copilot.SessionAgentOptions{Definitions: definitions, Selected: "planner", LocalDiscoveryOnly: copilot.Bool(true), IncludedBuiltinAgents: []string{}}, Tools: copilot.SessionToolOptions{Definitions: []copilot.Tool{vcpkgInstallTool, vcpkgRemoveTool, vcpkgListTool, registryVersionTool}, AvailableTools: uniqueStrings(available)}, Permissions: copilot.SessionPermissionOptions{Mode: rpc.PermissionModeAssisted}, MCP: copilot.SessionMCPOptions{Servers: map[string]copilot.MCPServerConfig{microsoftLearnMCPName: copilot.MCPHTTPServerConfig{URL: "https://learn.microsoft.com/api/mcp", Tools: []string{"microsoft_docs_search", "microsoft_docs_fetch"}}}}, SystemMessage: &copilot.SystemMessageConfig{Mode: "append", Content: sharedInstructions + "\nInitialized facts:\n" + redactText(string(facts))}}
 }
 
 func reportCopilotUsageMetrics(session *copilot.Session) {
