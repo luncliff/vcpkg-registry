@@ -242,6 +242,15 @@ Sources: SDK v1.0.28 source and the SDK repository docs at that tag (full report
 | v1 without a runtime path | `managed Copilot runtime unavailable ... set COPILOT_CLI_PATH` |
 | v2 API changes | `client.CreateSession(ctx, &copilot.CreateSessionOptions{...})` with grouped options: `Tools: SessionToolOptions{Definitions, AvailableTools, ExcludedTools}`, `Agents: SessionAgentOptions{Definitions, Selected, Default}`, `Permissions: SessionPermissionOptions{OnRequest, Mode}`, `Hooks: SessionHookOptions{Handlers}`. `ClientOptions.Mode` is required (`ModeCodingAgent` or `ModeEmpty`). The default runtime is in-process; the installed CLI needs `Runtime: copilot.SpawnedStdioConnection{Path: <copilot CLI>}`. |
 
+Runtime packaging and selection for this application (verified 2026-11-30):
+
+- The SDK Go README requires a matching native runtime package: embed it with the SDK bundler or supply it through `COPILOT_CLI_PATH`. The SDK itself does not search `PATH` for `copilot`.
+- `vcpkg-agents.go` owns the host-level policy instead. It searches for the `copilot` command with `exec.LookPath`. A found command becomes an explicit `SpawnedStdioConnection`; the path is never stored in `RuntimeConfig` or exposed to a role.
+- If no `copilot` command is found, the client keeps `Runtime` unset. SDK v2.0.4 then selects its default in-process transport and loads the runtime emitted by `go tool bundler`.
+- The `go:generate go tool bundler` directive, tool declaration in `go.mod`, and ignored `zcopilot*` outputs make embedding repeatable without committing large platform artifacts. Run `go generate ./...` for the target platform before `go build`.
+- Bundler auto-detected Copilot CLI 1.0.117 for SDK v2.0.4. `go tool bundler --check-only` verified the generated Windows/amd64 bundle matches that version.
+- Live Windows verification reached a Copilot session and completed a registry dry run when the system `copilot` command was present. With every `copilot` command removed from `PATH`, the embedded runtime also created a session and ran Planner/Environment Detector turns. That run later ended blocked because the unattended permission handler could not approve filesystem reads, not because runtime startup failed.
+
 Live probe, 2026-11-28, SDK2 v2.0.4 with CLI 1.0.114, default model, 20 s, 3 premium requests. One session; two tools `tool_alpha` and `tool_beta` in `AvailableTools`; two custom agents `alpha` (`Tools: ["tool_alpha"]`) and `beta` (`Tools: ["tool_beta"]`), both `Infer: false`. Each turn asked: "Call every tool that is available to you".
 
 | Step | Observation |

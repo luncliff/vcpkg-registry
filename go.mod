@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/google/jsonschema-go v0.4.3
+	github.com/klauspost/compress v1.20.5
 	github.com/microsoft/copilot-sdk/go/v2 v2.0.4
 )
 
@@ -21,3 +22,5 @@ require (
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 )
+
+tool github.com/microsoft/copilot-sdk/go/v2/cmd/bundler

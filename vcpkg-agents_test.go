@@ -293,7 +293,7 @@ func newTestRuntimeConfig(t *testing.T, scenario string) *RuntimeConfig {
 		mustMkdir(t, path)
 	}
 	tools := make(map[string]string)
-	for _, name := range []string{"vcpkg", "git", "gh", "cmake", "ninja", "pwsh", "powershell", "bash", "curl", "tar", "copilot"} {
+	for _, name := range []string{"vcpkg", "git", "gh", "cmake", "ninja", "pwsh", "powershell", "bash", "curl", "tar"} {
 		if path, err := exec.LookPath(name); err == nil {
 			tools[name], _ = filepath.Abs(path)
 		}
@@ -506,6 +506,24 @@ func TestAgentCommunicationRoutes(t *testing.T) {
 	}
 	if len(agentDefinitions) != len(want) {
 		t.Fatalf("agent count = %d", len(agentDefinitions))
+	}
+}
+
+func TestCopilotClientOptionsUsesSystemRuntimeOrEmbeddedFallback(t *testing.T) {
+	workspace := t.TempDir()
+	embedded := copilotClientOptions(workspace, "")
+	if embedded.Runtime != nil {
+		t.Fatalf("embedded fallback unexpectedly selected runtime %T", embedded.Runtime)
+	}
+
+	systemPath := filepath.Join(workspace, "copilot")
+	external := copilotClientOptions(workspace, systemPath)
+	connection, ok := external.Runtime.(copilot.SpawnedStdioConnection)
+	if !ok {
+		t.Fatalf("system runtime connection = %T", external.Runtime)
+	}
+	if connection.Path != systemPath || connection.WorkingDirectory != workspace {
+		t.Fatalf("system runtime connection = %+v", connection)
 	}
 }
 
@@ -832,10 +850,6 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	if os.Getenv("VCPKG_AGENTS_LIVE_TEST") != "1" {
 		t.Skip("set VCPKG_AGENTS_LIVE_TEST=1 to run live Copilot SDK agent tests")
 	}
-	runtimePath := os.Getenv("COPILOT_CLI_PATH")
-	if runtimePath == "" {
-		t.Fatal("COPILOT_CLI_PATH is required for the live SDK test")
-	}
 	config := newTestRuntimeConfig(t, "registry")
 	config.DryRun = true
 	ctx := context.Background()
@@ -850,7 +864,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	previousConfiguration := configuration
 	configuration = config
 	t.Cleanup(func() { configuration = previousConfiguration })
-	client := copilot.NewClient(&copilot.ClientOptions{Mode: copilot.ModeCodingAgent, Runtime: copilot.SpawnedStdioConnection{Path: runtimePath, WorkingDirectory: config.Workspace}})
+	client := copilot.NewClient(&copilot.ClientOptions{Mode: copilot.ModeCodingAgent})
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

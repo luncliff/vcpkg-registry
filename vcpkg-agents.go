@@ -1,3 +1,6 @@
+// The generated embed is the fallback runtime; the agents never receive its path.
+//go:generate go tool bundler
+
 package main
 
 import (
@@ -209,13 +212,6 @@ func (builder *RuntimeConfigBuilder) resolveManifestAndTools() error {
 	if builder.config.Tools["vcpkg"] == "" {
 		return errors.New("vcpkg was not found on PATH")
 	}
-	copilotPath, err := copilotCLIPath()
-	if err != nil {
-		return err
-	}
-	if copilotPath != "" {
-		builder.config.Tools["copilot"] = copilotPath
-	}
 	return nil
 }
 
@@ -367,23 +363,6 @@ func findManifestRoot(start string) string {
 		}
 		dir = parent
 	}
-}
-func copilotCLIPath() (string, error) {
-	if path := os.Getenv("COPILOT_CLI_PATH"); path != "" {
-		absolute, err := filepath.Abs(path)
-		if err != nil {
-			return "", err
-		}
-		if _, err := os.Stat(absolute); err == nil {
-			return absolute, nil
-		}
-		return "", fmt.Errorf("COPILOT_CLI_PATH does not exist: %s", path)
-	}
-	path, err := exec.LookPath("copilot")
-	if err != nil {
-		return "", nil
-	}
-	return filepath.Abs(path)
 }
 func existingCleanPaths(paths []string) []string {
 	seen := make(map[string]struct{})
@@ -975,8 +954,8 @@ func configReadRoots(config *RuntimeConfig) []string {
 	roots := []string{config.Workspace, config.WorkingDirectory, config.ManifestRoot, config.LogDirectory, config.Roots.Vcpkg, config.Roots.Buildtrees, config.Roots.Downloads, config.Roots.Installed, config.Roots.Packages}
 	roots = append(roots, config.OverlayPorts...)
 	roots = append(roots, config.OverlayTriplets...)
-	for name, path := range config.Tools {
-		if name == "copilot" || path == "" {
+	for _, path := range config.Tools {
+		if path == "" {
 			continue
 		}
 		roots = append(roots, filepath.Dir(path))
@@ -2179,6 +2158,15 @@ func main() {
 	os.Exit(runVcpkgAgentTeam())
 }
 
+func copilotClientOptions(workspace, runtimePath string) *copilot.ClientOptions {
+	options := &copilot.ClientOptions{Mode: copilot.ModeCodingAgent}
+	if runtimePath != "" {
+		// Runtime provisioning belongs to the host lifecycle, not RuntimeConfig.
+		options.Runtime = copilot.SpawnedStdioConnection{Path: runtimePath, WorkingDirectory: workspace}
+	}
+	return options
+}
+
 func runVcpkgAgentTeam() int {
 	config := configuration
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -2192,10 +2180,17 @@ func runVcpkgAgentTeam() int {
 	baseline := NewBaselineUpdater(config)
 	definitions := []copilot.CustomAgentConfig{planner.definition(), detector.definition(), installer.definition(), doctor.definition(), editor.definition(), triplet.definition(), baseline.definition()}
 	runtimePath := ""
-	if os.Getenv("COPILOT_CLI_PATH") != "" {
-		runtimePath = config.Tools["copilot"]
+	if path, err := exec.LookPath("copilot"); err == nil {
+		runtimePath, err = filepath.Abs(path)
+		if err != nil {
+			slog.Error("start SDK", "error", err)
+			return 1
+		}
+		slog.Info("SDK runtime", "source", "system", "path", runtimePath)
+	} else {
+		slog.Info("SDK runtime", "source", "embedded")
 	}
-	client := copilot.NewClient(&copilot.ClientOptions{Mode: copilot.ModeCodingAgent, Runtime: copilot.SpawnedStdioConnection{Path: runtimePath, WorkingDirectory: config.Workspace}})
+	client := copilot.NewClient(copilotClientOptions(config.Workspace, runtimePath))
 	if err := client.Start(ctx); err != nil {
 		slog.Error("start SDK", "error", err)
 		return 1

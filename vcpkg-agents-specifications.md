@@ -64,9 +64,9 @@ There are fourteen inter-role edges, plus the initial user request and final use
 
 ### 2.1 Entry and Exit
 
-**`init`:** parse CLI arguments, establish logging, acquire basic paths and tool locations, inspect environment variables, resolve vcpkg configuration, and prepare initialization facts. Startup failures terminate here with the corresponding process status. Retain reusable initialized facts rather than rediscovering them in every role. Keep unit tests isolated from production flag parsing and startup side effects.
+**`init`:** parse CLI arguments, establish logging, acquire basic paths and tool locations, inspect environment variables, resolve vcpkg configuration, and prepare initialization facts. Startup failures terminate here with the corresponding process status. Retain reusable initialized facts rather than rediscovering them in every role. Keep unit tests isolated from production flag parsing and startup side effects. Build with `go generate ./...` before `go build`; the generator embeds the matching Copilot runtime package so the executable has no runtime dependency when a system `copilot` executable is unavailable.
 
-Workspace resolution starts at `os.Getwd()` and promotes that directory to its Git top level when available. The spawned Copilot runtime and SDK session both receive this resolved workspace. A separately compiled executable therefore operates on the caller's current codebase, independently of the executable file's location.
+Workspace resolution starts at `os.Getwd()` and promotes that directory to its Git top level when available. The SDK session receives this resolved workspace. A separately compiled executable therefore operates on the caller's current codebase, independently of the executable file's location.
 
 **`main`:** call `os.Exit(runVcpkgAgentTeam())`. **`runVcpkgAgentTeam`:** acquire the context, SDK client, and session in sequence; register each acquired resource's cleanup immediately with `defer`; construct the seven roles with the initialized `RuntimeConfig`; create the named channels; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; call `reportCopilotUsageMetrics`; and return the process status. The package-level `executeTool` definition is supplied when the session is created. Returning from this named team lifecycle runs SDK cleanup before `main` exits the process.
 
@@ -155,7 +155,7 @@ The current role types own only the construction-time `name`, `description`, `pr
 
 Use messages, local variables, and initialized facts before adding a field. Additional mutable fields require a concrete need that those existing mechanisms cannot represent and explicit review against the user's no-state-growth constraint. Renaming a God object, embedding it, or distributing references to it does not satisfy this rule.
 
-`Options` owns parsed CLI input. `RuntimeConfig` owns resolved execution facts consumed after initialization and delegates its vcpkg subprocess environment to `VcpkgEnvironment`. `VcpkgEnvironment` owns vcpkg environment discovery, classification, sanitization, and the scrubbed command environment. Secret-bearing variables flow only to child commands through this object; model facts use sanitized `VariableStatus` records. Configuration loading delegates focused tool/workspace discovery, local root resolution, retained command-log directory creation, and scenario resolution. Root resolution honors explicit options, `.vcpkg-root`, the executable location, the captured environment, and vcpkg defaults. `RuntimeConfig` carries no general scratch directory.
+`Options` owns parsed CLI input. `RuntimeConfig` owns resolved execution facts consumed after initialization and delegates its vcpkg subprocess environment to `VcpkgEnvironment`. `VcpkgEnvironment` owns vcpkg environment discovery, classification, sanitization, and the scrubbed command environment. Secret-bearing variables flow only to child commands through this object; model facts use sanitized `VariableStatus` records. Configuration loading delegates focused tool/workspace discovery, local root resolution, retained command-log directory creation, and scenario resolution. Root resolution honors explicit options, `.vcpkg-root`, the executable location, the captured environment, and vcpkg defaults. Copilot SDK startup is SDK-internal and contributes no executable path to `RuntimeConfig` or the agent facts. `RuntimeConfig` carries no general scratch directory.
 
 One actor never reads or mutates another actor's state. In particular, Doctor sends goals instead of calling an Editor's setters. A receiving Editor derives its authorized target from initialization policy and the received goal.
 
@@ -275,7 +275,7 @@ This ledger records the implementation mistakes the user repeatedly corrected. T
 
 | Evidence | Lesson and retained requirement |
 |----------|---------------------------------|
-| SDK protocol 3/4 mismatch and missing runtime bundle | Verify the installed runtime contract; reuse the known compatible SDK bundle or an explicitly selected compatible CLI |
+| SDK protocol 3/4 mismatch | Use a compatible SDK version. Host lifecycle code prefers a system `copilot` executable and otherwise selects the SDK's bundled runtime; do not add the runtime path to agent configuration. |
 | Windows compiler discovery failures after environment scrubbing | Preserve required standard environment inputs and confirm with a real probe |
 | S02, S05, S07, S12 intent/target/version misrouting | A passing package plan proves only that plan; validate the actual requested intent, version, feature, and triplet |
 | S03 long build and S26 continuation | Distinguish a still-running build, terminal capture interruption, and an actual process failure; preserve failed identity and log paths through every handoff |

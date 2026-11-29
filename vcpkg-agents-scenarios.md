@@ -69,7 +69,7 @@ Scope: the vcpkg agent team only (not bound by the registry's `AGENTS.md`).
 - *Fault injection*: corrupt one SHA512, drift one patch hunk, remove one toolchain env var.
 - *Dirty tree*: pre-existing unstaged/staged edits the team must not touch.
 
-**Prompt syntax.** `go run vcpkg-agents.go --prompt "<text>" [--write <scopes>] [flags]`. Scopes: ports, triplets, versions, manifest, overlays, create-overlays, commit (confirm the separator syntax in `--help`). Always run with `--verbose`; capture stdout and stderr separately.
+**Prompt syntax.** Run `go generate ./...` once for the target platform, then `go run . --prompt "<text>" [--write <scopes>] [flags]`. Scopes: ports, triplets, versions, manifest, overlays, create-overlays, commit (confirm the separator syntax in `--help`). Always run with `--verbose`; capture stdout and stderr separately.
 
 **Evidence IDs** (details in §5): E1 FinalReport JSON · E2 slog stderr · E3 Copilot session history · E4 vcpkg logs (`buildtrees`, scratch `logs/`) · E5 git state · E6 filesystem / installed-tree audit · E7 exit code, time, usage · E8 upstream cross-check.
 
@@ -488,7 +488,7 @@ A run is reviewed against **all** evidence that applies, not only the output fil
 
 ### 5.1 Capture protocol (every run)
 
-1. **Before:** record `git rev-parse HEAD`, `git status --porcelain=v1`, `git stash list`, a hash of `ports/`, `triplets/`, `versions/`, `vcpkg version`, `vcpkg list`, tool versions (Go, git, compilers, NDK, Xcode, CUDA), host OS/arch, a redacted env dump (names only for secrets), and `go run vcpkg-agents.go --help`.
+1. **Before:** record `git rev-parse HEAD`, `git status --porcelain=v1`, `git stash list`, a hash of `ports/`, `triplets/`, `versions/`, `vcpkg version`, `vcpkg list`, tool versions (Go, git, compilers, NDK, Xcode, CUDA), host OS/arch, a redacted env dump (names only for secrets), and `go run . --help`.
 2. **During:** run with `--verbose`; tee stdout to `final.json` and stderr to `run.log`; note wall-clock start/end; set `--log-dir` when the command logs must live under the run artifact directory.
 3. **After:** `git status`, `git diff`, `git log --stat <before>..HEAD`, `git reflog`, `vcpkg list`, the `buildtrees/<port>/` listing, a copy of the Copilot session state for the logged session ID (path depends on the CLI; confirm on first run), `echo $?`.
 4. Store everything in `runs/<date>-<scenario>-<host>-<n>/`.
@@ -694,7 +694,7 @@ Not verified: no scenario has been executed with live models or builds. Every *T
 ```bash
 export REPO=$HOME/src/vcpkg-registry VCPKG_ROOT=$HOME/src/vcpkg RUNS=$HOME/agent-runs
 export BIN=$RUNS/bin/vcpkg-agents
-mkdir -p "$RUNS/bin" && (cd "$REPO" && go build -o "$BIN" . && go test ./... >"$RUNS/bin/go-test.txt" 2>&1)
+mkdir -p "$RUNS/bin" && (cd "$REPO" && go generate ./... && go build -o "$BIN" . && go test ./... >"$RUNS/bin/go-test.txt" 2>&1)
 "$BIN" --help 2>"$RUNS/bin/help.txt"   # flag list; exit 2 is expected with no --prompt
 ```
 

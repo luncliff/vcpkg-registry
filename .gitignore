@@ -92,3 +92,6 @@ _deps
 !.vscode/*.code-snippets
 
 # End of https://www.toptal.com/developers/gitignore/api/cmake,c++,visualstudiocode,powershell
+
+# Copilot SDK bundler output. Regenerate with `go generate ./...`.
+zcopilot*
