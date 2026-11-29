@@ -753,7 +753,7 @@ probe() {
   echo "handoffs: $(grep -o 'msg="handoff tool" agent=[a-z-]* tool=[a-z_]*' "$RUN/stderr.log" | sed 's/.*agent=//' | paste -sd' ')"
   grep -o 'msg="write approved" agent=[a-z-]* path=[^ ]*' "$RUN/stderr.log"
   grep -E 'level=(WARN|ERROR)' "$RUN/stderr.log"
-  echo "vcpkg calls:"; grep -rhoE 'vcpkg(\.exe)? (install|remove|list|x-set-installed|z-print-config|version)[^"]*' "$RUN/logs" 2>/dev/null | sort | uniq -c
+  echo "vcpkg calls:"; grep -rhoE 'vcpkg(\.exe)? (install|remove|list|x-set-installed|version)[^"]*' "$RUN/logs" 2>/dev/null | sort | uniq -c
   diff -q "$RUN/git-before.txt" "$RUN/git-after.txt" >/dev/null || echo "git status changed"
   cmp -s "$RUN/staged-before.patch" "$RUN/staged-after.patch" || echo "H6 FAIL: staged changes differ"
   [ -s "$RUN/commits.txt" ] && cat "$RUN/commits.txt"
@@ -807,7 +807,7 @@ Each sheet: **Fixture** · **Run** · **Flow / vcpkg calls** · **Expected repor
 #### S01 run sheet — dry-run smoke on zlib
 - **Fixture:** none; `$REPO` clean (`git status --porcelain` empty).
 - **Run:** `agent_run S01 --prompt "dry run install zlib on x64-linux"`. Default registry scopes apply, but `isDryRunPrompt` skips `registryVersionPreconditions`.
-- **Flow / calls:** A1. Detector: `version`, `z-print-config`, `x-set-installed vcpkg-cmake:x64-linux --dry-run`. Installer: `list … --triplet=x64-linux --classic`, then `install … zlib --dry-run`. No `remove`, no `--only-downloads`, no build.
+- **Flow / calls:** A1. Detector: `version` and read-only help probes, then `x-set-installed vcpkg-cmake:x64-linux --dry-run`. Installer: `list … --triplet=x64-linux --classic`, then `install … zlib --dry-run`. No `remove`, no `--only-downloads`, no build.
 - **Expected report:** `{"status":"finished","scenario":"registry","ledger":[{"spec":"zlib","triplet":"x64-linux","status":"verified","evidence":["…/logs/…"]}]}`, with no `commits` key.
 - **Checks:** 5 `turn` lines exactly; `grep -c -- '--only-downloads' scratch/logs/*` is 0; `git-before` equals `git-after`; `ls $VCPKG_ROOT/buildtrees/zlib` absent or with unchanged mtime; `list-before` equals `list-after`; one `usage` line.
 - **Variants:** W host with `x64-windows`; the plan also shows `zlib-ng` (`zlib-ng@windows` dependency). Repeat 3× for determinism (§5.11).
@@ -1266,11 +1266,11 @@ Each sheet: **Fixture** · **Run** · **Flow / vcpkg calls** · **Expected repor
 - **Flow:**
   - (a) A1 after waiting, or `blocked` with the lock path after `--lock-wait`.
   - (b)–(d) non-dry: A0 `environment` from `registryVersionPreconditions` (default scopes include versions/commit); dry: A1.
-  - (e) A1, with the default triplet chosen by `z-print-config`.
+  - (e) A0 with an environment blocker for set-but-empty `VCPKG_DEFAULT_TRIPLET`.
 - **Checks:**
   - (a) time-to-block ≈ `--lock-wait`; the lock path is in the blocker; no second vcpkg started by the team.
   - (b)–(d) the blocker names the cause (CRLF / exFAT / ownership) and the fix.
-  - (e) the triplet appears in `warnings` or in the evidence.
+  - (e) the blocker names `VCPKG_DEFAULT_TRIPLET` and explains that an empty value is invalid.
 - **Trace:** US-8.6; FR-E-1, FR-E-5; NFR-1, NFR-8; G-14, G-19; F10.
 - **Cleanup:** stop the background install; delete the clones.
 - **Fail if:** a dry run is blocked by preconditions; two vcpkg processes from the team overlap.

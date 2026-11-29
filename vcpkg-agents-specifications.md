@@ -155,7 +155,7 @@ The current role types own only the construction-time `name`, `description`, `pr
 
 Use messages, local variables, and initialized facts before adding a field. Additional mutable fields require a concrete need that those existing mechanisms cannot represent and explicit review against the user's no-state-growth constraint. Renaming a God object, embedding it, or distributing references to it does not satisfy this rule.
 
-`Options` owns parsed CLI input. `RuntimeConfig` owns resolved execution facts consumed after initialization and delegates its vcpkg subprocess environment to `VcpkgEnvironment`. `VcpkgEnvironment` owns vcpkg environment discovery, classification, sanitization, and the scrubbed command environment. Secret-bearing variables flow only to child commands through this object; model facts use sanitized `VariableStatus` records. Configuration loading also delegates focused tool/workspace discovery, `z-print-config` adaptation, root resolution, retained command-log directory creation, and scenario resolution. `RuntimeConfig` carries no general scratch directory. The external `z-print-config` JSON shape is represented by `vcpkgConfiguration`; it remains separate from runtime state.
+`Options` owns parsed CLI input. `RuntimeConfig` owns resolved execution facts consumed after initialization and delegates its vcpkg subprocess environment to `VcpkgEnvironment`. `VcpkgEnvironment` owns vcpkg environment discovery, classification, sanitization, and the scrubbed command environment. Secret-bearing variables flow only to child commands through this object; model facts use sanitized `VariableStatus` records. Configuration loading delegates focused tool/workspace discovery, local root resolution, retained command-log directory creation, and scenario resolution. Root resolution honors explicit options, `.vcpkg-root`, the executable location, the captured environment, and vcpkg defaults. `RuntimeConfig` carries no general scratch directory.
 
 One actor never reads or mutates another actor's state. In particular, Doctor sends goals instead of calling an Editor's setters. A receiving Editor derives its authorized target from initialization policy and the received goal.
 
@@ -217,7 +217,7 @@ These are role objectives and acceptance conditions, not permission to reintrodu
 
 ### 6.1 Detection and Requests
 
-- Use vcpkg's discovery and `z-print-config` with configured roots. Registry mode uses classic installation and explicit overlays. Manifest mode honors `--x-manifest-root` and features, with no package arguments.
+- Use the initialized vcpkg roots with configured overrides. The Environment Detector verifies supporting facts with read-only version and help commands. Registry mode uses classic installation and explicit overlays. Manifest mode honors `--x-manifest-root` and features, with no package arguments.
 - Verify tools by running appropriate version/help commands. Locate the winning overlay, built-in, or community triplet; distinguish host and target facts.
 - Preserve explicit port names, features, versions, target order, and user intent. A successful install of an old version is not a successful update or upstream comparison.
 - Explain unknown ports and unavailable SDKs with actual evidence. Keep pending targets visible. Host/platform limitations are not a reason to widen `supports`, drop a feature, or silently use a different triplet.

@@ -39,7 +39,7 @@ func TestParseOptionsDefaultModelAndScopes(t *testing.T) {
 		t.Fatal("unused sandbox option remains accepted")
 	}
 }
-func TestLoadRuntimeConfigDetectsRegistryAndManifest(t *testing.T) {
+func TestRuntimeConfigBuilderDetectsRegistryAndManifest(t *testing.T) {
 	t.Run("registry", func(t *testing.T) {
 		root := createRegistryFixture(t, "agent-config-ok", successfulPortfile())
 		initGitRepository(t, root)
@@ -49,7 +49,7 @@ func TestLoadRuntimeConfigDetectsRegistryAndManifest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			config, err := LoadRuntimeConfig(options)
+			config, err := NewRuntimeConfigBuilder(options).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,7 +80,7 @@ func TestLoadRuntimeConfigDetectsRegistryAndManifest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			config, err := LoadRuntimeConfig(options)
+			config, err := NewRuntimeConfigBuilder(options).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -97,12 +97,12 @@ func TestLoadRuntimeConfigDetectsRegistryAndManifest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			config, err := LoadRuntimeConfig(options)
+			config, err := NewRuntimeConfigBuilder(options).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
 			blockers := strings.Join(config.Blockers, "\n")
-			if !strings.Contains(blockers, "VCPKG_DEFAULT_TRIPLET is set but empty") || !strings.Contains(blockers, "Invalid triplet:") || !strings.Contains(blockers, "Built-in Triplets:") {
+			if !strings.Contains(blockers, "VCPKG_DEFAULT_TRIPLET is set but empty") {
 				t.Fatalf("default triplet blockers = %q", blockers)
 			}
 		})
@@ -118,7 +118,7 @@ func TestLoadRuntimeConfigDetectsRegistryAndManifest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			config, err := LoadRuntimeConfig(options)
+			config, err := NewRuntimeConfigBuilder(options).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,6 +127,63 @@ func TestLoadRuntimeConfigDetectsRegistryAndManifest(t *testing.T) {
 				t.Fatalf("version precondition blockers = %v", config.Blockers)
 			}
 		})
+	})
+}
+func TestResolveVcpkgRootsUsesLocalPrecedence(t *testing.T) {
+	t.Run("explicit options", func(t *testing.T) {
+		wd := t.TempDir()
+		toolRoot := t.TempDir()
+		writeFile(t, filepath.Join(toolRoot, ".vcpkg-root"), "")
+		vcpkgPath := filepath.Join(toolRoot, "vcpkg")
+		root := filepath.Join(t.TempDir(), "root")
+		buildtrees := filepath.Join(t.TempDir(), "buildtrees")
+		downloads := filepath.Join(t.TempDir(), "downloads")
+		installed := filepath.Join(t.TempDir(), "installed")
+		packages := filepath.Join(t.TempDir(), "packages")
+		environment := NewVcpkgEnvironment([]string{
+			"VCPKG_ROOT=" + t.TempDir(),
+			"VCPKG_DOWNLOADS=" + downloads,
+		})
+
+		roots := resolveVcpkgRoots(Options{
+			VcpkgRoot:      root,
+			BuildtreesRoot: buildtrees,
+			InstallRoot:    installed,
+			PackagesRoot:   packages,
+		}, wd, vcpkgPath, environment)
+		want := VcpkgRoots{Vcpkg: root, Buildtrees: buildtrees, Downloads: downloads, Installed: installed, Packages: packages}
+		if roots != want {
+			t.Fatalf("roots = %+v, want %+v", roots, want)
+		}
+	})
+	t.Run("workspace marker", func(t *testing.T) {
+		wd := t.TempDir()
+		writeFile(t, filepath.Join(wd, ".vcpkg-root"), "")
+		toolRoot := t.TempDir()
+		writeFile(t, filepath.Join(toolRoot, ".vcpkg-root"), "")
+		roots := resolveVcpkgRoots(Options{}, wd, filepath.Join(toolRoot, "vcpkg"), NewVcpkgEnvironment(nil))
+		if !samePath(roots.Vcpkg, wd) {
+			t.Fatalf("vcpkg root = %q, want workspace marker %q", roots.Vcpkg, wd)
+		}
+	})
+	t.Run("executable marker before environment", func(t *testing.T) {
+		toolRoot := t.TempDir()
+		writeFile(t, filepath.Join(toolRoot, ".vcpkg-root"), "")
+		environmentRoot := t.TempDir()
+		environment := NewVcpkgEnvironment([]string{"VCPKG_ROOT=" + environmentRoot})
+		roots := resolveVcpkgRoots(Options{}, t.TempDir(), filepath.Join(toolRoot, "vcpkg"), environment)
+		if !samePath(roots.Vcpkg, toolRoot) {
+			t.Fatalf("vcpkg root = %q, want executable marker %q", roots.Vcpkg, toolRoot)
+		}
+	})
+	t.Run("environment before executable directory fallback", func(t *testing.T) {
+		toolDirectory := t.TempDir()
+		environmentRoot := t.TempDir()
+		environment := NewVcpkgEnvironment([]string{"VCPKG_ROOT=" + environmentRoot})
+		roots := resolveVcpkgRoots(Options{}, t.TempDir(), filepath.Join(toolDirectory, "vcpkg"), environment)
+		if !samePath(roots.Vcpkg, environmentRoot) {
+			t.Fatalf("vcpkg root = %q, want environment root %q", roots.Vcpkg, environmentRoot)
+		}
 	})
 }
 func TestVcpkgEnvironmentInspectionAndScrubbing(t *testing.T) {
@@ -168,6 +225,30 @@ func TestVcpkgEnvironmentInspectionAndScrubbing(t *testing.T) {
 	redacted := redactText("on expression: files,/secret?sig=secret-value")
 	if strings.Contains(redacted, "secret-value") {
 		t.Fatal("known secret remained after redaction")
+	}
+}
+func TestVcpkgEnvironmentUsesCapturedSnapshot(t *testing.T) {
+	root := t.TempDir()
+	overlay := filepath.Join(root, "ports")
+	vcpkgEnvironment := NewVcpkgEnvironment([]string{
+		"VCPKG_ROOT=" + root,
+		"VCPKG_OVERLAY_PORTS=" + overlay,
+		"VCPKG_DOWNLOADS=" + filepath.Join(root, "downloads"),
+	})
+	changedRoot := t.TempDir()
+	t.Setenv("VCPKG_ROOT", changedRoot)
+	t.Setenv("VCPKG_OVERLAY_PORTS", t.TempDir())
+	t.Setenv("VCPKG_DOWNLOADS", t.TempDir())
+
+	ports := vcpkgEnvironment.OverlayPorts()
+	if !samePath(vcpkgEnvironment.Root(), root) || !samePath(vcpkgEnvironment.Downloads(), filepath.Join(root, "downloads")) || len(ports) != 1 || ports[0] != overlay {
+		t.Fatal("environment inspection did not use the captured snapshot")
+	}
+	variables, _, _ := vcpkgEnvironment.Inspect()
+	for _, variable := range variables {
+		if variable.Name == "VCPKG_ROOT" && !samePath(variable.SafeValue, root) {
+			t.Fatalf("inspected VCPKG_ROOT = %q, want %q", variable.SafeValue, root)
+		}
 	}
 }
 func TestVcpkgEnvironmentKeepsWindowsSystemVariables(t *testing.T) {
@@ -220,15 +301,14 @@ func newTestRuntimeConfig(t *testing.T, scenario string) *RuntimeConfig {
 	if tools["vcpkg"] == "" {
 		t.Skip("vcpkg not found")
 	}
-	roots := VcpkgRoots{Vcpkg: currentVcpkgRoot(t, tools["vcpkg"]), Buildtrees: filepath.Join(scratch, "buildtrees"), Downloads: filepath.Join(scratch, "downloads"), Installed: filepath.Join(scratch, "installed"), Packages: filepath.Join(scratch, "packages")}
-	triplet := "x64-linux"
-	if runtime.GOOS == "windows" {
-		triplet = "x64-windows"
-	} else if runtime.GOOS == "darwin" {
-		triplet = "x64-osx"
-	}
+	environment := NewVcpkgEnvironment(os.Environ())
+	roots := resolveVcpkgRoots(Options{}, workspace, tools["vcpkg"], environment)
+	roots.Buildtrees = filepath.Join(scratch, "buildtrees")
+	roots.Downloads = filepath.Join(scratch, "downloads")
+	roots.Installed = filepath.Join(scratch, "installed")
+	roots.Packages = filepath.Join(scratch, "packages")
 	writeScopes := defaultWriteScopes(scenario)
-	return &RuntimeConfig{WorkingDirectory: workspace, Workspace: workspace, Scenario: scenario, Tools: tools, Roots: roots, OverlayPorts: []string{filepath.Join(workspace, "ports")}, OverlayTriplets: []string{filepath.Join(workspace, "triplets")}, HostTriplet: triplet, VcpkgEnv: NewVcpkgEnvironment(os.Environ()), LogDirectory: logs, WriteScopes: writeScopes}
+	return &RuntimeConfig{WorkingDirectory: workspace, Workspace: workspace, Scenario: scenario, Tools: tools, Roots: roots, OverlayPorts: []string{filepath.Join(workspace, "ports")}, OverlayTriplets: []string{filepath.Join(workspace, "triplets")}, VcpkgEnv: environment, LogDirectory: logs, WriteScopes: writeScopes}
 }
 func createPortFixture(t *testing.T, portsRoot, name string) string {
 	t.Helper()
@@ -284,20 +364,6 @@ func mustMkdir(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
-func currentVcpkgRoot(t *testing.T, vcpkg string) string {
-	t.Helper()
-	ctx := context.Background()
-	output, err := exec.CommandContext(ctx, vcpkg, "z-print-config", "--disable-metrics").Output()
-	if err != nil {
-		t.Fatalf("vcpkg z-print-config: %v", err)
-	}
-	var printed vcpkgConfiguration
-	if err := json.Unmarshal(output, &printed); err != nil {
-		t.Fatal(err)
-	}
-	return printed.VcpkgRoot
-}
-
 func createRegistryFixture(t *testing.T, portName, portfile string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -495,7 +561,7 @@ func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 	if options.Hooks.Handlers == nil || options.Hooks.Handlers.OnPostToolUse == nil || options.Hooks.Handlers.OnPreToolUse == nil {
 		t.Fatal("session hooks must log tool calls and redact tool results")
 	}
-	wantNames := []string{"vcpkg_z_print_config", "vcpkg_install", "vcpkg_remove", "vcpkg_list"}
+	wantNames := []string{"vcpkg_install", "vcpkg_remove", "vcpkg_list"}
 	if len(options.Tools.Definitions) != len(wantNames) {
 		t.Fatalf("tool definitions = %d, want %d", len(options.Tools.Definitions), len(wantNames))
 	}
@@ -515,9 +581,6 @@ func TestSessionPermissionPolicyUsesAgentTools(t *testing.T) {
 				t.Errorf("%s exposes generic dispatch field %s: %s", tool.Name, field, parameters)
 			}
 		}
-	}
-	if slices.Contains(planner.tools, "vcpkg_z_print_config") || !slices.Contains(detector.tools, "vcpkg_z_print_config") {
-		t.Fatal("z-print-config tool is not isolated to environment detection")
 	}
 	for _, name := range []string{"vcpkg_install", "vcpkg_remove", "vcpkg_list"} {
 		if !slices.Contains(installer.tools, name) || slices.Contains(detector.tools, name) {
@@ -599,7 +662,6 @@ func TestVcpkgCommandArguments(t *testing.T) {
 		args    []string
 		allowed bool
 	}{
-		{"print config", "z-print-config", nil, true},
 		{"install", "install", []string{"zlib:x64-windows", "--dry-run"}, true},
 		{"remove", "remove", []string{"zlib", "--recurse"}, true},
 		{"list", "list", []string{"zlib", "--x-json"}, true},
@@ -631,7 +693,7 @@ func TestVcpkgOutputPreserved(t *testing.T) {
 	if config.Tools["vcpkg"] == "" {
 		t.Skip("vcpkg executable required")
 	}
-	args := append([]string{"z-print-config"}, config.vcpkgArgs("", false)...)
+	args := append([]string{"list"}, config.vcpkgArgs("", false)...)
 	command := exec.Command(config.Tools["vcpkg"], args...)
 	command.Dir = config.Workspace
 	command.Env = config.VcpkgEnv.CommandEnvironment()
@@ -639,7 +701,7 @@ func TestVcpkgOutputPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vcpkg reference: %v\n%s", err, want)
 	}
-	result, err := runVcpkgCommand(config, "z-print-config", vcpkgArguments{}, copilot.ToolInvocation{ToolName: vcpkgZPrintConfigTool.Name, TraceContext: context.Background()})
+	result, err := runVcpkgCommand(config, "list", vcpkgArguments{}, copilot.ToolInvocation{ToolName: vcpkgListTool.Name, TraceContext: context.Background()})
 	if err != nil || result.ExitCode != 0 {
 		t.Fatalf("command: %+v %v", result, err)
 	}
@@ -696,7 +758,7 @@ func TestProductionSourcePolicies(t *testing.T) {
 		}
 	}
 	for _, required := range []string{
-		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()", "copilot.DefineTool(\"vcpkg_z_print_config\"", "copilot.DefineTool(\"vcpkg_install\"", "copilot.DefineTool(\"vcpkg_remove\"", "copilot.DefineTool(\"vcpkg_list\"",
+		"os.Exit(runVcpkgAgentTeam())", "func runVcpkgAgentTeam() int", "defer cancel()", "defer client.Stop()", "defer session.Disconnect()", "copilot.DefineTool(\"vcpkg_install\"", "copilot.DefineTool(\"vcpkg_remove\"", "copilot.DefineTool(\"vcpkg_list\"",
 		"type VcpkgEnvironment struct", "func NewVcpkgEnvironment(", "func (environment VcpkgEnvironment) CommandEnvironment(", "func (environment *VcpkgEnvironment) Inspect(", "func (environment VcpkgEnvironment) Scrub(", "func reportCopilotUsageMetrics(", "reportCopilotUsageMetrics(session)",
 	} {
 		if !bytes.Contains(data, []byte(required)) {
@@ -802,7 +864,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{vcpkgZPrintConfigTool.Name, vcpkgInstallTool.Name, vcpkgRemoveTool.Name, vcpkgListTool.Name} {
+	for _, want := range []string{vcpkgInstallTool.Name, vcpkgRemoveTool.Name, vcpkgListTool.Name} {
 		found := false
 		for _, tool := range metadata.Tools {
 			if tool.Name == want || tool.NamespacedName != nil && *tool.NamespacedName == want {
@@ -818,7 +880,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	toolResult, err := session.RPC.Tools.Execute(ctx, &rpc.ToolsExecuteRequest{Name: vcpkgZPrintConfigTool.Name, Arguments: map[string]any{"args": []string{}}})
+	toolResult, err := session.RPC.Tools.Execute(ctx, &rpc.ToolsExecuteRequest{Name: vcpkgListTool.Name, Arguments: map[string]any{"args": []string{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -827,7 +889,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(after) <= len(before) {
-		t.Fatalf("live vcpkg_z_print_config did not retain its output: %#v", toolResult)
+		t.Fatalf("live vcpkg_list did not retain its output: %#v", toolResult)
 	}
 
 	t.Run(planner.name, func(t *testing.T) {
@@ -842,7 +904,7 @@ func TestLiveAgentStructuredResponses(t *testing.T) {
 	})
 
 	t.Run(detector.name, func(t *testing.T) {
-		target, handoff, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg configuration was verified through vcpkg_z_print_config"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
+		target, handoff, err := detector.detect(ctx, Handoff{Session: session, Goal: "Treat the supplied environment fact as complete and return it to Planner for live schema verification.", Evidence: []string{"vcpkg configuration was verified through initialized facts"}, Ports: []string{"zlib"}, Triplet: "x64-windows"})
 		assertLiveHandoff(t, target, "planner", handoff, err)
 	})
 
