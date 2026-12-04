@@ -6,7 +6,7 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO ggml-org/llama.cpp
     REF "v${VERSION}"
-    SHA512 d5e204e7983280001e4fba1c4cba2d6b82eca3a628867dcf9c3ff3333fff93d2d416535edeb4baad546979967d0b04c9b35d9728e0ab200d49d832b137cc4a56
+    SHA512 8baf194b077be0606f45fd1cda1c7ced49c74d37a937f6a408987ae0720702840ea25ca25cbeb6ed1ad58425309c6c217b682754ce9346c63a8698debaa86e2c
     HEAD_REF master
     PATCHES
         fix-3rdparty.patch
@@ -133,6 +133,8 @@ vcpkg_cmake_configure(
         # ${SOURCE_PATH}/CMakeLists.txt
         -DLLAMA_USE_PREBUILT_UI=OFF
         -DLLAMA_ALL_WARNINGS=OFF
+        -DLLAMA_BUILD_UI=OFF
+        -DLLAMA_USE_PREBUILT_UI=OFF
         # ${SOURCE_PATH}/ggml/CMakeLists.txt
         -DGGML_STATIC=${GGML_STATIC}
         -DGGML_BUILD_NUMBER=${VERSION}
