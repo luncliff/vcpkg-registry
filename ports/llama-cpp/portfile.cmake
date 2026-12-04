@@ -134,7 +134,6 @@ vcpkg_cmake_configure(
         -DLLAMA_USE_PREBUILT_UI=OFF
         -DLLAMA_ALL_WARNINGS=OFF
         -DLLAMA_BUILD_UI=OFF
-        -DLLAMA_USE_PREBUILT_UI=OFF
         # ${SOURCE_PATH}/ggml/CMakeLists.txt
         -DGGML_STATIC=${GGML_STATIC}
         -DGGML_BUILD_NUMBER=${VERSION}
