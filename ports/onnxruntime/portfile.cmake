@@ -8,7 +8,8 @@ endif()
 
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
-    REPO microsoft/onnxruntime
+    # microsoft/onnxruntime is unavailable; this mirror preserves the original verified archive bytes.
+    REPO Liquid4All/onnxruntime
     REF "v${VERSION}"
     SHA512 27bd751f68ccf5ae8057f9d2e04a36963d1c6bac85be557cb62d330a8564fa92f74170c673dbab614b034a609a1ad99af53b329dbb378842bd2b7ceb917a07d6
     PATCHES
