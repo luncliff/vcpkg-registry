@@ -4,7 +4,7 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO ARM-software/kleidiai
     REF "v${VERSION}"
-    SHA512 d28f9e9001dd58bf6402efcfb4377e3096ff969d5acdc06b874c7198186498b839e145dd6dae9be53a4a31d15d82e7523128e8d215e0085efa42bcc99122b963
+    SHA512 a3e9b3b4137c4acfbefe018530310245652250200d48952b66b2d9d61e2fedd52740140f037f145ed13fc287bb72fad4ca6edd2c6346a6ffa32f49750b9bc1c5
     HEAD_REF main
 )
 
@@ -30,6 +30,7 @@ file(REMOVE_RECURSE
     "${CURRENT_PACKAGES_DIR}/include/kai/ukernels/matmul/matmul_clamp_qai8_qai8p_qsi4cxp"
     "${CURRENT_PACKAGES_DIR}/include/kai/ukernels/matmul/matmul_clamp_qai8_qai8p_qsu2cxp"
     "${CURRENT_PACKAGES_DIR}/include/kai/ukernels/matmul/matmul_i32_u8p_u8p"
+    "${CURRENT_PACKAGES_DIR}/include/kai/ukernels/matmul/matmul_clamp_bf16_qai8dxp_qsi8cxp"
     "${CURRENT_PACKAGES_DIR}/include/kai/ukernels/softmax/softmax_f32_f32"
 )
 
