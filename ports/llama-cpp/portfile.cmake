@@ -62,10 +62,6 @@ vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS
         example GGML_BUILD_EXAMPLES
 )
 
-if("tools" IN_LIST FEATURES)
-    list(APPEND FEATURE_OPTIONS -DLLAMA_USE_PREBUILT_UI=OFF)
-endif()
-
 if(VCPKG_TARGET_IS_OSX)
     # compiler flag -mmacosx-version-min
     if(NOT DEFINED VCPKG_CMAKE_SYSTEM_VERSION)
