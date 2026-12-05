@@ -1,6 +1,6 @@
 {
   "name": "llama-cpp",
-  "version": "1.1.1",
+  "version-string": "b13004",
   "description": "LLM inference in C/C++",
   "homepage": "https://github.com/ggml-org/llama.cpp",
   "license": "MIT",

@@ -5,8 +5,8 @@ endif()
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO ggml-org/llama.cpp
-    REF "v${VERSION}"
-    SHA512 8baf194b077be0606f45fd1cda1c7ced49c74d37a937f6a408987ae0720702840ea25ca25cbeb6ed1ad58425309c6c217b682754ce9346c63a8698debaa86e2c
+    REF "${VERSION}"
+    SHA512 ff0ef14e0506b9c0ce745c080db9e878c91af66320fbc3af21e50e8fa5ede47137cabc25ee2b9a8993ab66db0d349311a609cc66eb2e01a093c6432baf49ae5e
     HEAD_REF master
     PATCHES
         fix-3rdparty.patch
@@ -15,8 +15,8 @@ vcpkg_from_github(
 vcpkg_from_github(
     OUT_SOURCE_PATH GGML_SOURCE_PATH
     REPO ggml-org/ggml
-    REF "v${VERSION}"
-    SHA512 a5098169d420d84f93389f10a4d558651d38140d8cac88f6007156256e1b18987efb3767d384484c14bc42d00e583a3ee538bdbc1b714ce0c3d58de94dd4b614
+    REF "v1.2.0"
+    SHA512 39a1c100b138ad34c4a7b2b38a3ca5e68877072555b5b663693b53aa10a4abc2889625143d16ada24cb5f8b69ccafa377aa8f7b0b443725c782d46f4a690631b
     HEAD_REF master
     PATCHES
         fix-ggml-cmake-config.patch
@@ -107,9 +107,33 @@ if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")
 endif()
 if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
     if(VCPKG_TARGET_IS_WINDOWS)
-        # ggml-cpu: MSVC is not supported for ARM, use clang
-        set(VCPKG_PLATFORM_TOOLSET ClangCL) # see CMAKE_GENERATOR_TOOLSET
-        set(GENERATOR_OPTIONS WINDOWS_USE_MSBUILD)
+        # ggml-cpu probes ARM feature support with try_run() (see
+        # ggml/src/ggml-cpu/CMakeLists.txt check_arm_feature). The x64 host
+        # cannot execute ARM64 binaries, so CMake flags those probes as errors
+        # in cross-compiling mode ("try_run() invoked in cross-compiling mode")
+        # and configuration fails. Upstream's MSVC-on-ARM support (GGML_ARM_MSVC)
+        # also requires GGML_NATIVE=ON. Both gaps are closed here:
+        #   - GGML_NATIVE=ON satisfies the upstream requirement.
+        #   - The GGML_MACHINE_SUPPORTS_*_EXITCODE cache variables are seeded
+        #     with the compile-only probe results below so try_run() reports
+        #     success/failure without executing the ARM64 test binary.
+        # ClangCL is intentionally not used: VS 18 installations here ship no
+        # clang-cl.exe, so -T ClangCL makes CMake fail with
+        # "No CMAKE_C_COMPILER could be found".
+        list(APPEND FEATURE_OPTIONS -DGGML_NATIVE=ON)
+        set(GGML_ARM64_TRYRUN_INIT "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-arm64-tryrun-init.cmake")
+        file(WRITE "${GGML_ARM64_TRYRUN_INIT}"
+            "# Seed ggml's cross-compile ARM feature probes for MSVC ARM64.\n"
+            "# The x64 host cannot run ARM64 binaries; MSVC cl.exe compiles\n"
+            "# arm_neon.h intrinsics when _M_ARM64 is defined, so NEON-family\n"
+            "# features are reported as supported. SVE/SME headers are absent\n"
+            "# from the MSVC ARM64 toolset, so those probes report failure.\n"
+            "set(GGML_MACHINE_SUPPORTS_dotprod_EXITCODE 0 CACHE STRING \"\" FORCE)\n"
+            "set(GGML_MACHINE_SUPPORTS_i8mm_EXITCODE 0 CACHE STRING \"\" FORCE)\n"
+            "set(GGML_MACHINE_SUPPORTS_fma_EXITCODE 0 CACHE STRING \"\" FORCE)\n"
+            "set(GGML_MACHINE_SUPPORTS_sve_EXITCODE FAILED_TO_RUN CACHE STRING \"\" FORCE)\n"
+            "set(GGML_MACHINE_SUPPORTS_sme_EXITCODE FAILED_TO_RUN CACHE STRING \"\" FORCE)\n")
+        list(APPEND FEATURE_OPTIONS "-C${GGML_ARM64_TRYRUN_INIT}")
     endif()
 endif()
 
