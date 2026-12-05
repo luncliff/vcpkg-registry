@@ -97,8 +97,8 @@ diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
 +#include <httplib.h>
  
  #include <algorithm>
- #include <cerrno>
  #include <cmath>
+ #include <filesystem>
 diff --git a/vendor/hash/CMakeLists.txt b/vendor/hash/CMakeLists.txt
 --- a/vendor/hash/CMakeLists.txt
 +++ b/vendor/hash/CMakeLists.txt
@@ -216,3 +216,4 @@ diff --git a/vendor/CMakeLists.txt b/vendor/CMakeLists.txt
 +    find_package(httplib CONFIG REQUIRED GLOBAL)
 +    add_library(cpp-httplib ALIAS httplib::httplib)
  endif()
+

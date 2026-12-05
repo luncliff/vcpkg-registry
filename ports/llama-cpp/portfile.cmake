@@ -5,8 +5,8 @@ endif()
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO ggml-org/llama.cpp
-    REF "${VERSION}"
-    SHA512 ff0ef14e0506b9c0ce745c080db9e878c91af66320fbc3af21e50e8fa5ede47137cabc25ee2b9a8993ab66db0d349311a609cc66eb2e01a093c6432baf49ae5e
+    REF "v${VERSION}"
+    SHA512 8baf194b077be0606f45fd1cda1c7ced49c74d37a937f6a408987ae0720702840ea25ca25cbeb6ed1ad58425309c6c217b682754ce9346c63a8698debaa86e2c
     HEAD_REF master
     PATCHES
         fix-3rdparty.patch
