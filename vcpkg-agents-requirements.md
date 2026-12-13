@@ -2,11 +2,32 @@
 
 | Item | Value |
 |------|-------|
-| Status | Draft 2, 2026-11-28 (research and live tests merged) |
+| Status | Historical requirements inventory with current interpretation below |
 | Architecture source | [vcpkg-agents-ideation.md](./vcpkg-agents-ideation.md) (fixed; not redesigned here) |
 | Specifications | [vcpkg-agents-specifications.md](./vcpkg-agents-specifications.md) |
 | Facts and tests | [vcpkg-agents-research.md](./vcpkg-agents-research.md) |
-| Session log | [worknote-vcpkg-agents.md](./worknote-vcpkg-agents.md) |
+| Current verification | [vcpkg-agents-scenarios.md](./vcpkg-agents-scenarios.md) |
+
+## Current interpretation
+
+The ideation is the sole design authority. The numbered requirements and
+gap-fills below are a scenario inventory, not additional binding architecture.
+Current implementation uses the existing Installer-to-Doctor relationship for
+unsatisfied update/source goals; it does not need the new edge proposed by G-1.
+Manifest installation failures return to Planner without automatic edits.
+
+Host-owned receipts preserve original requests, actual installation results,
+repair budgets, and per-port publication. Tool callbacks are bound to the active
+target, not to model-supplied role identities. `--write none` disables writes.
+The shared channel guide, current permissions, and role instructions accompany
+each received goal. Selecting a structured route invokes the receiving role
+with its tools; the current role's tool list is not the whole team's capability.
+
+Acceptance uses short user prompts and real SDK, vcpkg, Git, and installed-file
+evidence. Supplying a successful report for a model to repeat is not a live test.
+During the current campaign only the running team edits ports, triplets, and
+versions; the test driver only isolates workspaces and output roots. Detailed
+historical fault-injection recipes below are not scripts for the user prompt.
 
 ## 1. Purpose and Scope
 
@@ -534,6 +555,13 @@ The ideation calls the user stories "ideas to test vcpkg team". This table links
 | FR-PE-3 | L10 (byte-exact patch applies with vcpkg's command) | `zlib-ng` `.clean` copy | Patch in the port folder; no stray files |
 | FR-T-2, FR-T-3 | Research §5.1 (SDK live probe: `Agent.Select` enforces tool allowlists; compaction keeps the selection and the shared history) | Two members with disjoint tools | Each member calls only its tools; the next member recalls earlier results after compaction |
 
-Scenarios without local evidence (US-2.1, US-2.4, US-3, US-4, US-6, US-7) need network access, other hosts, or real upstream changes. They remain design-level until the team exists.
+This table is historical evidence, not current acceptance. The active campaign
+in [scenarios](vcpkg-agents-scenarios.md) records real short-prompt installations,
+repair attempts, exact-version selection, upstream updates, and publication.
+Native execution on other hosts still needs those hosts.
 
-Implementation coverage in `vcpkg-agents_test.go` now exercises the local registry dry run (including the compiled CLI and one live shared SDK session), manifest dry run, unknown port, unsupported target, real install/remove, patch generation, two local baseline commits, version-record tree guards, environment blockers, hooks, exact route schemas, and all member definitions. `TestLiveAgentStructuredResponses` executes every member's private processing method against one real shared Copilot SDK session; all checks use real implementations and dependencies. Verified implementation acceptance currently covers the individual live turns, while a full Doctor/Editor repair and Triplet Editor reinstall remain live-fixture scenarios.
+The former `TestLiveAgentStructuredResponses` supplied success-shaped handoffs
+and did not prove team behavior. It was removed. `TestLiveAgentTeam` instead
+runs the compiled application with a short install request and checks actual
+vcpkg artifacts. Focused Go tests cover host-side boundaries separately; neither
+schema checks nor deterministic fixtures substitute for full-team live trials.

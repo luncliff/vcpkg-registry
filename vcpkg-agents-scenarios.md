@@ -9,6 +9,68 @@ Scope: the vcpkg agent team only (not bound by the registry's `AGENTS.md`).
 
 ---
 
+## Current short-prompt campaign
+
+**Core native scenarios passed after Visual Studio restoration.**
+Exact version, upstream update, stable commit, new port/custom triplet,
+external-manifest dry run, and unchanged-rerun outcomes have real evidence.
+The final complete-team repeat exercised all seven roles and the optional
+Triplet Editor/Detector exchange successfully.
+Do not interpret the historical thirty-scenario inventory as thirty current
+passes.
+
+The ideation remains authoritative. The historical findings, pinned versions,
+and run sheets below are not current implementation facts. Reuse their goals and
+pass conditions, not their obsolete harness APIs or scripted role instructions.
+Only the running team may change ports, triplets, and versions in this campaign.
+
+| Scenario | Plain request | Observed result |
+|---|---|---|
+| S03, real native install | `Install zlib for x64-windows.` | `TestLiveAgentTeam` passed in 97.35 seconds; actual zlib 1.3.2#2 installation, installed header, and Detector/Installer/Planner participation checked |
+| S08, unfamiliar project | `Install https://github.com/ochafik/minja on x64-windows.` | Initial run exposed ambiguous response routing; nested exclusive schema fixed it |
+| S08 with real repair | Same unchanged minja request | Session `5e77392b-6fba-4387-99bf-2a3d90a9f67f` created the port, repaired its real patch failure, and installed headers; publication was skipped, so this is only a partial pass |
+| S08 publication retry | Same unchanged minja request, new empty Git workspace | Session `20cf34eb-70f6-4a92-a84d-6b6f8e649d2e` stopped because Planner confused its own read-only tools with the team's capabilities; this run failed acceptance |
+| S08 explicit role instructions | Same unchanged minja request | Session `9eefdc02-09db-459b-836a-fc803364f1c0` repaired and installed minja, then correctly ended blocked on an unpublished nonzero port revision; partial port commit `13493e0` retained |
+| S08/S15 custom triplet and batch | Minja and zlib on a new static-library/dynamic-CRT Windows triplet | Session `e01dcdc9-1aa3-40e7-b72e-5bb8f056ce7f` created both port and triplet, rescheduled the batch, then hit the real missing-compiler blocker |
+| S01 embedded-runtime batch plan | `Dry run install zlib and fmt for x64-windows.` | Session `e90ed080-d6b0-452d-a1b3-4aebf7e3945a` finished with actual dry-run receipts; system Copilot absent from child PATH |
+| US-1.2/S24 external manifest | `Dry run the formatting feature for x64-windows.` | Session `c8f989c6-66d0-459f-bfef-471f5c7eb042` preserved the external root/feature and returned its compiler failure through Doctor to Planner; no editor delegation |
+| S02 inspection, no install | `Why can vcpkg not find the Windows compiler?` | Session `ef90220c-edb8-4593-9380-4a73f8d3f64b` used the final read-only Visual Studio probe and reported the incomplete installation; no edits |
+| S08/S15 restored compiler | Same combined minja/zlib/custom-triplet request | Session `06cc7865-6729-4bd1-9abf-7b0cac5d2022` built zlib on the new triplet; minja exhausted three real repair cycles. Correct blocked result, not full creation/publication acceptance |
+| Exact requested version | `Install miniaudio 0.11.23 for x64-windows.` | Session `afcb1e9c-4f7c-4aa5-8b2b-e4f9729f56f9` repeatedly misrouted overlay creation to Installer. Driver stopped the loop; explicit role guidance corrected before repeating |
+| Exact version and first publication | Same unchanged request | Session `4897e6cc-7a76-46b0-988f-cb9e90ceb9cd` passed: installed header 0.11.23, clean Git tree, exact port/version commit pair, baseline 0.11.23#0, matching published tree |
+| US-2 release update | `Update miniaudio to the latest release and verify x64-windows.` | Session `40134745-a70a-433d-a3ca-51b656e65345` passed: actual 0.11.23 to 0.11.26 update, installed header and upstream release independently checked, exact two commits and clean tree |
+| US-3 stable commit, initial | `Pin miniaudio to the latest stable release commit and verify x64-windows.` | Session `8520c3e1-0a42-4f26-a39a-c3b03360ced1` installed the pinned source but blocked on its accidental nested portfile and missing cleanup capability; no publication claimed |
+| US-3 clone precondition | Same stable-commit request | Session `4e65c88a-7ff9-4fc8-b849-3c5271b6fa4a` refused initial CRLF-only dirty files caused by driver clone configuration; setup corrected without resetting the trial |
+| US-3 revision bookkeeping | Same stable-commit request, verified clean snapshot | Session `17f7ea90-9021-4d43-8ae5-fadc5d4c2698` installed the pin but publication rejected unchanged port-version; partial port commit retained, no false success |
+| US-3 publication delegation | Same stable-commit request | Session `259fb5f9-a99d-4482-9bb0-474f515c1a63` installed the pin at 0.11.26#1 but Planner skipped Baseline Updater; per-turn permission facts added before repeating |
+| US-3 stable commit and publication | Same unchanged stable-commit request | Session `b599ec76-29e8-4e10-9f95-64ba2edd9846` passed: actual release SHA and archive hash checked, installed 0.11.26#1, exact commit pair, matching tree and clean workspace |
+| S08/S15 missing-triplet delegation | Same combined minja/zlib/custom-triplet request | Session `cb2cc602-5add-4fdf-85d6-c5a4e5b899e3` returned blocked before Doctor; no writes. Missing-target guidance clarified before repeating |
+| S08/S15 indirect triplet route | Same unchanged combined request | Session `5888e4ba-b99d-40bc-bead-e945b24f1f55` created the port but missed Doctor-to-Triplet Editor delegation. Complete channel graph now accompanies every role goal |
+| S08/S15 creation, batch, publication | Same unchanged combined request | Session `c85d77ac-42d9-43d2-9422-9c26ae194252` passed: team-created triplet, minja 1.0.0 and zlib 1.3.2#2 installed, exact minja commit pair and published tree. Initial Detector step was skipped and is now schema-enforced |
+| US-1.2 final manifest delegation | `Dry run the formatting feature for x64-windows.` | Session `3b7475eb-a7ca-4fc6-9faf-0dd342801c44` stopped before Installer; delegation semantics and dry-run permissions clarified |
+| US-1.2 external manifest, restored host | Same unchanged request with `--write none` | Session `b62586de-11d0-46c8-bf41-6c7158711ff5` passed: actual feature-specific dry run, fmt/zlib plan, byte-identical external manifest |
+| Idempotent registry rerun | `Install miniaudio for x64-windows.` | Session `456dca57-c181-4f8d-afc5-47ade4273f29` passed: installed 0.11.26#1, no new commits, unchanged HEAD and clean working tree |
+| Installed-package consumption | Independent C++ consumer, not an agent prompt | Actual minja template render and static-zlib compression round-trip passed with MSVC `/MD`; no port/triplet edits by driver |
+| Final all-seven-role acceptance | Same unchanged combined minja/zlib/custom-triplet request | Session `0e52dece-74f2-41cd-836c-844f95a8bd36` passed: initial detection, optional triplet host-facts round trip, creation, real zlib build, both installs, exact minja publication, and independent consumer execution |
+
+The minja repair was not induced by a hand-written fixture. It arose from the
+team's generated patch, was diagnosed using actual logs and upstream research,
+and was repaired by the team. The driver supplied no port files or success
+payloads. Research records the regression checks and subsequent corrections.
+
+The combined S08/S15 trial requested:
+`Install https://github.com/ochafik/minja and zlib on a new x64-windows-static-team triplet with static libraries and dynamic CRT.`
+This asks for an outcome and target configuration, not an agent workflow.
+The driver creates only an empty Git workspace and isolated output roots.
+
+The earlier missing MSVC installation is restored: `vswhere` reports
+`isComplete=true`, `isLaunchable=true`, and real native package installation
+and consumption passed. No system installation was performed by the driver.
+Native Linux/macOS runs and the cgo race detector remain unverified.
+Final Go tests passed in 10.655 seconds; vet, Windows build, Linux/macOS
+cross-compiles, and diff checks passed. Failed trials above are preserved;
+the passing rows do not certify every model decision or all historical scenarios.
+
 ## 1. Analysis
 
 ### 1.1 Architecture in one page
@@ -17,12 +79,12 @@ Scope: the vcpkg agent team only (not bound by the registry's `AGENTS.md`).
 - Members: Planner, Environment Detector, Port Installer, Port Doctor, Port Editor, Triplet Editor, Baseline Updater.
 - Edges: User→Planner; Planner↔Detector; Planner→Installer; Installer→Planner (InstallReport); Installer→Doctor (InstallFailure); Doctor→Editor (PortGoals); Doctor→TripletEditor (TripletGoals); Doctor→Planner (Blocker); Editor→Installer (RetryRequest); TripletEditor→Planner (ReinstallRequest); TripletEditor↔Detector (HostFacts); Planner↔BaselineUpdater; Planner→User (FinalReport); shared `Errors` channel.
 - Model work contract: select the receiving agent → `Send` with its private structured-response schema → receive the completed structured result → compact history → send the domain value through the selected channel.
-- Harness layers: SDK agent tool allowlists and assisted permissions, the validated `execute_tool` custom tool, post-tool redaction, structured-response validation, and the process error/exit path. The tool receives agent name, ports, and triplet explicitly; each selected custom agent receives its declared tool list.
+- Harness layers: SDK agent allowlists, target-bound command and write tools, read-path guards, result redaction, exclusive structured routes, real command/publication receipts, and the process error/exit path. Generic shells and writes are not runtime capabilities.
 - Outputs: slog text on stderr (INFO; `--verbose` = DEBUG), `FinalReport` JSON on stdout, retained per-command logs under `--log-dir` or `os.TempDir()/vcpkg-agents-logs-*`, vcpkg's own logs in `buildtrees/<port>/`.
 - Modes: *registry* (this repo; classic mode, auto overlay `ports/` + `triplets/`) and *manifest* (e.g. `test/`). This repo is a hybrid: the working directory decides.
 - Default write scopes: registry → ports, triplets, versions, commit; manifest → manifest, overlays.
 
-### 1.2 Implementation findings that scenarios must pin down
+### 1.2 Historical implementation findings that motivated scenarios
 
 | # | Finding (from code reading) | Consequence for verification |
 |---|---|---|

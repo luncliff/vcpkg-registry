@@ -2,13 +2,633 @@
 
 | Item | Value |
 |------|-------|
-| Status | Draft 2, 2026-11-28 (5 research reports, vcpkg live tests, SDK live probe) |
+| Status | Implementation and live verification; earlier research retained below |
 | Requirements | [vcpkg-agents-requirements.md](./vcpkg-agents-requirements.md) |
 | Specifications | [vcpkg-agents-specifications.md](./vcpkg-agents-specifications.md) |
 
 Facts that the requirements and specifications rely on. Each fact has a source: a document URL, a source path with lines, or a local test in this document.
 
 Labels: **Verified** (source read or test run), **Partial** (part confirmed), **Not found** (searched, no evidence).
+
+## Current outcome
+
+**Native workflow checks now pass after Visual Studio restoration.**
+
+- Exact-version miniaudio installation: 0.11.23, followed by a real upstream
+  update to 0.11.26 and stable-release commit pin at 0.11.26#1.
+- Actual installed headers, commit SHA, downloaded archive hash, exact
+  port/version commit pairs, baseline revisions, and Git trees checked
+  independently of model reports.
+- Team-created minja and a static-library/dynamic-CRT triplet installed both
+  minja and zlib. A separate MSVC consumer rendered a minja template and
+  round-tripped data through the actual static zlib library.
+- Final executable completed the external-manifest `formatting` dry run with
+  `--write none`. Its manifest remained byte-identical. An unchanged miniaudio
+  rerun installed successfully without creating commits or changing Git state.
+- Earlier real failures exercised patch diagnosis/repair, repair exhaustion,
+  dirty-file protection, partial publication, and manifest failure reporting.
+  They remain recorded as failures or partial results, not rewritten as passes.
+- Final `go test ./... -count=1` passed in 10.655 seconds. Vet, Windows build,
+  and Linux/macOS cross-compiles pass. Native Linux/macOS execution and the cgo
+  race detector are not certified.
+
+The final all-seven-role repeat passed, including the optional Triplet
+Editor/Detector host-facts exchange. Live results demonstrate the tested
+requests, not deterministic success for every model decision or all thirty
+historical scenarios.
+
+No ports, triplets, or versions in this checkout were edited by the implementation
+driver. Only the runtime team wrote those files in isolated test repositories.
+No implementation commit or push was made. The pre-existing deletion of
+`AGENTS.md` was preserved. The module contents are unchanged.
+
+## Resumed goals
+
+Follow the ideation, not restrictive historical worknotes: seven role goroutines,
+one shared session/model, explicit CSP edges, compaction before baton transfer.
+Keep goals and evidence in messages; let the model investigate and choose its
+steps. Keep command authority, original requests, actual receipts, and safe
+publication in Go. Use the smallest complete implementation.
+
+Acceptance must use short ordinary prompts, real tools, actual installed
+artifacts, and independently checked Git records. Only the runtime team changes
+ports, triplets, and versions. No hand-authored port fixtures, invented success
+payloads, new scheduler, parallel installation, or shared-machine changes.
+
+Resume the custom-triplet batch and publication trial in a new isolated Git
+workspace. Earlier attempts remain untouched because their uncommitted files
+are protected as pre-existing changes on a new run. Then exercise requested
+version, upstream update, stable-commit, and external-manifest behavior.
+
+### First restored-toolchain trial
+
+Session `06cc7865-6729-4bd1-9abf-7b0cac5d2022` used the unchanged combined
+minja/zlib/custom-triplet prompt. The restored compiler built zlib successfully
+on `x64-windows-static-team`. Minja exhausted three port-edit cycles: patch
+repairs progressed, but the generated recipe eventually called CMake config
+fixup for exports that upstream does not install. The team stopped at the
+configured budget and reported blocked, retaining the successful zlib result.
+No publication was claimed. This verifies the real exhaustion boundary, not
+successful creation.
+
+The trace also exposed a routing defect: Detector answered an initial Planner
+request directly to Triplet Editor. Both destinations were schema-valid even
+though Detector's role is to answer the requester. Detector now returns a direct
+handoff; its receiving channel determines the reply channel. Planner requests
+return to Planner; Triplet Editor host-facts requests return to Triplet Editor.
+This removes a model routing choice and code rather than adding a scheduler.
+
+Port Editor's existing instructions now require reading actual pinned-source
+build/install rules before selecting helpers, options, or patch context. No
+project-specific recipe is supplied by the driver. The user prompt stays short.
+
+### Exact-version routing trial
+
+The request `Install miniaudio 0.11.23 for x64-windows.` exposed another role
+confusion in session `afcb1e9c-4f7c-4aa5-8b2b-e4f9729f56f9`. The installed
+upstream port recipe was 0.11.25. The team verified the historical 0.11.23
+recipe but repeatedly asked an imaginary write-enabled Installer to create a
+temporary overlay. Doctor incorrectly treated version selection as outside
+Port Editor's responsibility. The driver stopped this non-progressing run;
+it is a failed live trial, not a successful installation.
+
+Shared instructions now state the existing write-role boundaries explicitly.
+Installer checks any requested source constraint, not only update-mode goals.
+Doctor treats a missing requested version as an editable registry-port goal,
+and Planner must not resend an unchanged blocker. Known-issue searches apply
+to real build failures, not ordinary source selection. No new route or writer
+was added. The same short request is being repeated in a fresh empty registry.
+
+After these changes, `go test ./... -count=1` passed in 12.400 seconds,
+`go vet ./...` passed, and the Windows executable rebuilt successfully.
+
+The unchanged request then passed in session
+`4897e6cc-7a76-46b0-988f-cb9e90ceb9cd`, using 5.650747 AI credits.
+Detector returned to Planner; Installer, Doctor, Port Editor, and Baseline
+Updater performed their real roles. The installed header defines version
+0.11.23. Independent Git checks found a clean tree and exactly two commits:
+`c2b4eec35479c5b95a09edf6bed9b8f605a1ed80` (port only) and
+`4988c5682454a614ccf0372a08f36aff9853237c` (version record and baseline only).
+The recorded tree matches `HEAD:ports/miniaudio`:
+`a61df2a6c638fea68c6ad25c979bac76c33b29af`. The baseline is 0.11.23#0.
+This is a real full-team requested-version/publication pass, not a fixture.
+
+Review of the receipt boundary also found that a later port edit invalidated
+only the active triplet and could retain that port's earlier publication receipt.
+Port changes now invalidate all installation receipts, since the edited port
+may be a dependency on any requested triplet, and remove only that port's
+publication receipt. Creation uses the same small helper. A focused regression
+checks both architectures and preserves unrelated publication records.
+
+### Real release update
+
+`Update miniaudio to the latest release and verify x64-windows.` passed in
+session `40134745-a70a-433d-a3ca-51b656e65345`, using 8.691306 AI credits.
+The team moved the port from 0.11.23 to the actual non-prerelease, non-draft
+upstream release 0.11.26. The installed header independently reports 0.11.26.
+The clean registry contains port commit
+`4e7342bfad34450b64d49ac2c2188d42ca1c20dc` and version commit
+`d22d0c2e53ae8fe4d812a091bfda0d7dcf990faa`; the recorded port tree matches
+`dde15eb9bb08830cd88a86ed8f69121fc51662b3`.
+
+This was not a perfect first route: publication initially rejected an
+unauthorized handoff, and the team corrected its target and verification before
+publishing. The failure was visible to the model and no premature success was
+accepted. Retained logs include the rejected attempt rather than hiding it.
+
+With receipt invalidation included, the full suite passed in 11.313 seconds;
+vet, Windows build, Linux amd64 and macOS arm64 cross-compilation passed.
+Native Linux/macOS execution and the cgo race detector remain unverified.
+
+### Stable-commit file-boundary correction
+
+`Pin miniaudio to the latest stable release commit and verify x64-windows.`
+reached a real successful pinned installation in session
+`8520c3e1-0a42-4f26-a39a-c3b03360ced1`, but correctly finished blocked instead
+of claiming publication. Port Editor first supplied `miniaudio\portfile.cmake`
+to a tool whose path is relative to the target port. It then wrote the correct
+file, leaving an unintended nested duplicate. The team had no file-deletion
+capability, so it could not complete cleanup.
+
+The target-path boundary now rejects nested main `portfile.cmake` and
+`vcpkg.json` paths with an actionable error. The existing target-file tool also
+supports explicit deletion of one regular file. It reuses the same target,
+scope, initial-dirty, and read-only checks; directories and ambiguous
+delete-plus-content requests are refused. There is no recursive deletion or
+new shell capability. Focused tests verify these boundaries and real deletion.
+
+The failed workspace remains untouched. The repeat uses a local clone of the
+team's last published commits, not driver-written or repaired port content.
+The full suite passed in 11.429 seconds, followed by vet and Windows build.
+
+The first cloned repeat (`4e65c88a-7ff9-4fc8-b849-3c5271b6fa4a`) had a
+driver setup defect: changing `core.autocrlf` after checkout made all four
+tracked files initially dirty. The team correctly refused to overwrite them.
+`git diff --ignore-space-at-eol --exit-code` confirmed that only line endings
+differed. Subsequent clones set `core.autocrlf=false` before checkout and verify
+an empty porcelain status before launch. No existing trial files were reset.
+
+The clean repeat (`17f7ea90-9021-4d43-8ae5-fadc5d4c2698`) pinned and installed
+the source, but left port-version at zero. vcpkg refused a conflicting version
+record; the report retained partial port commit
+`6939746aaae0d7681a18f20060e505d2d818cc1b` and correctly reported blocked.
+The remaining model error was treating the lack of a direct Planner-to-Editor
+edge as a lack of any repair path. Shared instructions now name the existing
+Installer/Doctor/Editor path, including publication repairs. Editor guidance
+explicitly covers the standard revision increment for tag-to-commit pinning of
+an already published version. No new channel or automatic version rewrite was
+introduced. The user prompt remains unchanged.
+
+Session `259fb5f9-a99d-4482-9bb0-474f515c1a63` then correctly pinned,
+incremented to 0.11.26#1, and installed the package, but Planner again mistook
+its own read-only tools for whole-team permissions and skipped Baseline Updater.
+This remains a failed publication trial. The harness now includes current
+scenario and authorized write scopes in every role's received evidence,
+rather than relying only on initialization facts surviving compaction.
+Planner's own instruction names Baseline Updater's publication tool explicitly.
+The repeat keeps the exact same short request and original clean snapshot.
+
+The repeat passed in session `b599ec76-29e8-4e10-9f95-64ba2edd9846`,
+using 6.0414285 AI credits. Independent checks verified:
+
+- Upstream release 0.11.26 resolves to full commit
+  `877ea4a7c2601c7b0f2a44e83dfac42e6470fea6`, exactly the recipe's `REF`.
+- The actual downloaded commit archive hashes to
+  `908f5e051fdd931446ea37484d5beb3455b08690bbc5a5eb0307635d54cb2420c6163e0dcd5415f0a2c3998c5bf7ce13201d74a69ab4d51113f90d86a7d5c5ae`,
+  matching the recipe.
+- Actual installed package: `miniaudio:x64-windows 0.11.26#1`.
+- Port commit `4bfb0b32a125dc67e424807f8cfa5173c785b3d0` changes only the
+  portfile and manifest. Version commit
+  `9670b52c83f5949e7b26d1503732cd97e0fc61af` changes only the baseline and
+  this port's version record.
+- The published tree matches `HEAD:ports/miniaudio`:
+  `e77cf54f592883e7e2e2bf89f9049f22eb33a8e1`; baseline revision is 1 and the
+  working tree is clean.
+
+### Final custom-triplet batch
+
+The combined minja/zlib request in
+`cb2cc602-5add-4fdf-85d6-c5a4e5b899e3` stopped after the real invalid-triplet
+diagnostic instead of asking Doctor to arrange its authorized creation.
+No files changed. Installer instructions now explicitly identify missing
+ports/triplets as Doctor work, and initial request evidence distinguishes
+initialized facts from an actual Detector report. The unchanged short request
+is repeated in the still-clean empty workspace; no triplet or recipe is supplied
+by the driver.
+
+Session `5888e4ba-b99d-40bc-bead-e945b24f1f55` created the minja port but
+again stopped before Triplet Editor, claiming that Installer had no direct
+triplet route. The shared guide now includes the complete existing channel
+graph, and each model request carries that guide alongside its role and goal.
+This avoids relying on the model to reconstruct other roles' capabilities
+after selection or compaction. It does not prove that the SDK lost system
+instructions; the observed defect was incorrect model routing. No channel,
+scheduler, scripted response, or project-specific port recipe was added.
+
+The tautological `TestAgentCommunicationRoutes`, which compared constructor
+names with the same constructor names, was removed. Actual schema restrictions,
+shutdown tests, and live channel traces remain the relevant evidence.
+
+The combined request passed in session
+`c85d77ac-42d9-43d2-9422-9c26ae194252`, using 9.075143 AI credits.
+Doctor delegated to Triplet Editor, Planner rescheduled the original batch,
+Doctor delegated missing-port creation to Port Editor, and Baseline Updater
+published the verified minja port. Actual installed packages were minja 1.0.0
+and zlib 1.3.2#2 on `x64-windows-static-team`. The triplet sets x64, static
+libraries, and dynamic CRT exactly as requested.
+
+Port commit `d6ca122ec66501ef43e203212f65119ac0cdce9b` and version commit
+`53c10d6420b314068175f56f7c6074a115000ecf` have the exact intended paths;
+published minja tree `462d88a55959353ef85e5a7730e48b9e1d36f11c` matches HEAD.
+The triplet remains an untracked team-created file: the baseline tool commits
+port/version records, not unrelated triplet files.
+
+This successful trial still skipped initial Detector delegation. The initial
+Planner response schema now permits only Environment Detector, based on the
+actual incoming user channel. Later Planner turns retain all their choices.
+This enforces the ideation's initial relationship without selecting package
+operations or adding a scheduler. The final manifest and unchanged-install
+traces both verify the mandatory detection step.
+
+### External manifest, no-op, and package consumption
+
+The first final manifest request (`3b7475eb-a7ca-4fc6-9faf-0dd342801c44`)
+mistook Planner's help-only tools for a lack of an Installer. The shared guide
+now explicitly says that returning a route invokes that teammate with its
+tools; Planner guidance distinguishes dry runs from file-write authorization.
+
+The unchanged request `Dry run the formatting feature for x64-windows.` passed
+with `--write none` in session `b62586de-11d0-46c8-bf41-6c7158711ff5`,
+using 1.800858 AI credits. The actual command used an empty manifest spec,
+`--x-feature=formatting`, the external root, and x64-windows. Its log planned
+fmt 12.2.0#1 and zlib 1.3.2#2. The manifest SHA256 stayed
+`70019CB0A1CC06D99D2C0300B0FD0197EF7C52F66F5D88693EE795DEE1637344`.
+
+`Install miniaudio for x64-windows.` passed in session
+`456dca57-c181-4f8d-afc5-47ade4273f29`, using 2.070983 AI credits.
+The installed version remained 0.11.26#1, no new commits were reported,
+HEAD stayed `9670b52c83f5949e7b26d1503732cd97e0fc61af`, and the working tree
+remained clean.
+
+A small independent C++ consumer included both minja headers, rendered
+`team {{ 1 + 1 }}` to `team 2`, and compressed/decompressed it with installed
+zlib. MSVC compiled it using `/std:c++17 /utf-8 /MD` and the installed `zs.lib`;
+execution printed `minja render and static zlib round-trip passed`.
+The first consumer attempt guessed `zlib.lib` and failed to link; inspecting the
+installed library name corrected the consumer, not any port or triplet.
+
+### Final complete-team acceptance
+
+The completed executable passed the unchanged combined request in session
+`0e52dece-74f2-41cd-836c-844f95a8bd36`, using 11.559875 AI credits. All seven
+roles participated. In particular, the actual trace contains:
+
+```text
+Planner -> Environment Detector -> Planner
+Planner -> Installer -> Doctor -> Triplet Editor
+Triplet Editor -> Environment Detector -> Triplet Editor -> Planner
+Planner -> Installer -> Doctor -> Port Editor -> Installer -> Planner
+Planner -> Baseline Updater -> Planner -> User
+```
+
+This is the real trace condensed by role, not a workflow supplied in the user
+prompt. Detector performed an additional Planner-requested check before the
+first install attempt. Triplet Editor created the exact requested linkage/CRT
+configuration, and Planner retained both original package requests.
+
+Independent verification found minja 1.0.0 and zlib 1.3.2#2 installed for
+`x64-windows-static-team`. The final zlib log records real debug/release builds,
+zero restored cache packages, and successful installation. Caching remained
+enabled. The final installed artifacts also passed the C++ render/compression
+consumer after this run.
+
+Port commit `bb62b708fdbb956bdedcda38985a2046c9a884c3` contains only the
+minja recipe and manifest. Version commit
+`e15b4b590e3ae990927dc1a63a22ca0be0244b73` contains only its version record
+and baseline. Published tree `5a8ec8800f60bfab26e7e30c38dd421f70094ab7`
+matches HEAD. The only remaining untracked content is the new triplet, outside
+the baseline tool's port/version commit scope.
+
+Final tests and vet pass; diff whitespace checks pass. The implementation
+checkout's ports, triplets, versions, module files, and pre-existing deleted
+`AGENTS.md` were not modified by the driver. No implementation commit or push
+was made. Owned runtime processes have exited; disposable compiled checks were
+removed, while source, reports, command logs, and team-created repositories
+remain available as evidence.
+
+## Combined Environment Report
+
+### Summary
+
+2026-12-13, Windows amd64, PowerShell 7.7.1 Core: **READY for resumed native
+verification**, subject to actual build results.
+
+### System
+
+Windows build 26200. Shared workstation; no machine-level changes authorized.
+
+### Shell
+
+PowerShell 7.7.1, Core edition.
+
+### Tools
+
+curl, tar, Git, CMake, and Ninja resolve to existing executables. Standalone zip
+and unzip are not on PATH; vcpkg provides its own archive helpers when needed.
+Go reports `go1.27.0 windows/amd64`.
+
+### vcpkg Installation
+
+Executable/root: `D:\vcpkg\vcpkg.exe` / `D:\vcpkg`. The CMake toolchain file
+exists. Existing port and triplet definitions remain read-only to the driver.
+
+### Version Status
+
+`2026-09-26-51bf87ca6e9bf3e622d84ff323bd202ab1ca0c0b`, newer than the skill's
+minimum recommended 2025-06-20. No upgrade needed for this campaign.
+
+### Registry Structure
+
+This checkout retains 71 port directories, six triplet files, its versions
+directory, and baseline. Live writes use session-owned repositories instead.
+
+### Configuration File
+
+The existing `test/vcpkg-configuration.json` is unchanged. Current registry
+trials use explicit isolated roots and team-created overlays; the manifest trial
+uses the existing session-owned external consumer project.
+
+### Environment Variables
+
+Observed names: `VCPKG_ROOT`, `VCPKG_KEEP_ENV_VARS`,
+`VCPKG_DEFAULT_BINARY_CACHE`, `VCPKG_FEATURE_FLAGS`, `VCPKG_FILES_SOURCE`,
+`VCPKG_AZURE_SOURCE`, `VCPKG_AWS_S3_SOURCE`, `VCPKG_AWS_ACCESS_KEY`,
+`VCPKG_AWS_SECRET_ACCESS_KEY`. Credential values are not displayed or recorded.
+The driver selects an isolated local read/write binary cache and downloads root.
+
+### Feature Flags
+
+`registries,binarycaching,manifests,versions`; no unknown flag observed.
+
+### Diagnostics
+
+`vswhere` reports `isComplete=true`, `isLaunchable=true` for the existing
+Visual Studio 18 Community installation. The restored compiler runs:
+
+```text
+Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37032 for x64
+```
+
+`CGO_ENABLED=0` remains unchanged. Native vcpkg builds do not need Go cgo.
+
+### Recommendations
+
+No installation or machine configuration change. Retain existing caches and
+verify actual builds with the restored compiler.
+
+### Next Steps
+
+Repeat the blocked real-team acceptance, inspect artifacts and exact commit
+pairs, and update the scenario verdicts from the results.
+
+## Current implementation campaign
+
+The ideation is the design authority. Other documents, including this one, are
+working notes. Current acceptance requires the real team to act on short user
+requests; a model repeating a supplied success report is not verification.
+
+- Removed `TestLiveAgentStructuredResponses`, which supplied completed work to
+  individual roles. Its replacement runs the executable with a simple zlib
+  installation request and checks the installed header and participating roles.
+- The initial development dry run used session
+  `fec3432a-6543-42ff-b26c-3c601f3733d1`. It completed with actual vcpkg output,
+  but unnecessary handoffs exposed unclear completion instructions.
+- Development session `61df0133-fcf3-4431-9531-ce709b64e95e` performed a real
+  failure/repair/retry cycle, installed both requested fixture packages, and
+  produced the port/version commit pair
+  `28eb650b0dae5cee73e8dd72c80a297fa460be26` and
+  `8ad9b0bb6c8129d6ce62f833236ded098c53c32e` in an isolated repository.
+  This run used a detailed fault-injection prompt. It is not evidence that a
+  rough request works for an unfamiliar upstream project.
+- The next detailed fixture trial was interrupted and stopped. It is not a
+  passing scenario and will not be restarted with the same prescribed workflow.
+- Subsequent live trials use real upstream projects and short prompts. Only the
+  team may create or modify their ports, triplets, and versions. No registry
+  content in this checkout has been changed by the implementation work.
+- Current deterministic checks exercise real Git/vcpkg version publication for
+  all four version schemes, exact commit scopes, idempotence, dirty-index
+  protection, target write boundaries, original request preservation, retry
+  limits, and cancellation/serialization of real child processes.
+
+Final real-project outcomes and remaining limits will be recorded here after
+execution. Earlier sections below retain their historical scope.
+
+### Real creation trial: routing failure
+
+Prompt: `Install https://github.com/ochafik/minja on x64-windows.`
+Session: `f64cdb29-bdc1-420b-bcbe-e133adedbada`. The fresh workspace contained
+only an initialized Git repository. No port was supplied by the test driver.
+
+The team ran a real dry run and observed that `minja` did not exist, but the
+installer selected both `planner` and `port-doctor` in its final JSON. The host
+correctly rejected the ambiguous handoff. The run did not install or publish
+anything. It also skipped initial environment detection.
+
+Ranked hypotheses and checks:
+
+1. The response schema permits multiple non-null routes. If true, validating
+   the observed response shape against the schema must succeed even though the
+   channel decoder rejects it.
+2. The selected custom-agent prompt is insufficiently represented during
+   turns. If true, explicitly including the existing role instructions with
+   its received goal should restore initial detection and failure delegation.
+3. Compaction loses the role constraints. If true, the first invocation should
+   follow its role, with failures appearing only after compaction. The initial
+   detection omission already argues against this being the sole cause.
+
+The minimized regression command was
+`go test . -run '^TestStructuredResponseRequiresSingleDestination$' -count=1`.
+It failed with both `schema permits an ambiguous or empty handoff` cases:
+two non-null destinations and all-null destinations. This confirms hypothesis 1
+without accepting invented successful work as evidence.
+
+A top-level `anyOf` was rejected by the live API with HTTP 400 (session
+`14ff8bfc-7378-4cc1-a6f8-4db8c637415d`). The corrected schema places the
+exclusive alternatives inside a required `route` object. The decoder still
+rejects unknown, empty, null, or multiple destinations.
+
+With that schema, session `5e77392b-6fba-4387-99bf-2a3d90a9f67f` created
+the actual minja port, encountered a real patch-application failure, researched
+it, repaired the patch, and installed the package. The user prompt was unchanged.
+The team, not the test driver, wrote every port file. It verified both minja
+headers and retained binary caching. However, it skipped the required baseline
+publication and reported a debug-include layout warning. That is a partial pass,
+not complete S08 acceptance.
+
+The harness now retains changed-port and publication receipts in the session
+baton, alongside real install receipts. Planner cannot report finished registry
+maintenance while its verified changed ports remain unpublished under granted
+version/commit scopes. Final commit hashes come from the publication tool.
+
+Session `20cf34eb-70f6-4a92-a84d-6b6f8e649d2e` then stopped at Planner,
+mistaking its read-only capabilities for the whole team's capabilities. This is
+the predicted failure in hypothesis 2. The next isolated change supplies each
+role's existing constructor instructions together with its received goal,
+instead of relying only on selected-agent metadata after compaction. No new
+role, scheduler, model, or workflow prompt is introduced.
+
+`TestLiveAgentTeam` passed in 97.35 seconds with `Install zlib for x64-windows.`
+It checked real installation of `zlib.h` and participation of Planner, Detector,
+and Installer. The installed upstream package was zlib 1.3.2#2. The full
+deterministic suite and `go vet ./...` also passed before this latest prompt
+delivery adjustment.
+
+### Publication and error-delivery corrections
+
+Session `9eefdc02-09db-459b-836a-fc803364f1c0` used the same minja request
+with the role instructions included in each turn. It exercised the real
+Detector, Installer, Doctor, Port Editor, Planner, and Baseline Updater paths.
+The team repaired its patch and debug-header layout and installed minja 1.0.0#1.
+Publication failed: the team had incremented a never-published port revision.
+The actual vcpkg diagnostic was:
+
+```text
+warning: In minja, 1.0.0 is a completely new version, so there should be no "port-version". Remove "port-version" and try again. To skip this check, rerun with --skip-version-format-check .
+```
+
+The run exited blocked rather than claiming publication. It left port commit
+`13493e0` and an untracked empty baseline in the isolated acceptance repository.
+The test driver did not edit or commit those files. It did not bypass the
+version-format check or overwrite the dirty baseline in a later run.
+
+Two directly evidenced fixes followed:
+
+- Editor instructions now distinguish unpublished versions from revisions of
+  an existing published version. Publication checks this before staging or
+  committing, so this known invalid revision cannot leave another partial pair.
+- The SDK's typed handler discards the returned value on a Go error
+  (`definetool.go`, `createTypedHandler`). In this run the model received only
+  `Tool execution failed`, losing the retained log and partial commit evidence.
+  Bound handlers now return the SDK's explicit `failure` result with redacted
+  error text; publication errors include their log and partial commit hashes.
+  This is not a success-shaped fallback. A focused test invokes the real
+  unavailable-tool path and checks the failure result.
+
+Changed ports use vcpkg's `--enforce-port-checks` during installation. Remaining
+layout or patch problems route through Doctor as maintenance goals, rather than
+being confused with completed work. Removal or a failed retry invalidates older
+successful install receipts. Baseline verification is scoped to the published
+port's original triplets, so an unrelated failed request does not prevent
+publishing a successfully verified requested port.
+
+Native Windows tests and vet passed. Linux amd64 and macOS arm64 cross-compiles
+also passed; these are compilation checks, not native runtime or SDK-bundle
+acceptance on those hosts.
+
+### Final live checks
+
+| Request | Session | Result |
+|---|---|---|
+| `Install https://github.com/ochafik/minja and zlib on a new x64-windows-static-team triplet with static libraries and dynamic CRT.` | `e01dcdc9-1aa3-40e7-b72e-5bb8f056ce7f` | Team created the triplet and port, rescheduled both requests, then reported the real compiler-detection blocker; exit 1 |
+| `Dry run install zlib and fmt for x64-windows.` | `e90ed080-d6b0-452d-a1b3-4aebf7e3945a` | Embedded runtime, actual batch plan, no installs or edits; exit 0 |
+| `Dry run the formatting feature for x64-windows.` | `c8f989c6-66d0-459f-bfef-471f5c7eb042` | External manifest root and feature preserved; actual compiler failure, no editor handoff; exit 1 |
+| `Why can vcpkg not find the Windows compiler?` | `ef90220c-edb8-4593-9380-4a73f8d3f64b` | Actual `vswhere` inspection reported incomplete/non-launchable Visual Studio; inspection finished without edits; exit 0 |
+
+The embedded trial recorded:
+
+```text
+time=2026-12-13T03:03:22.808+09:00 level=INFO msg="SDK runtime" source=embedded
+```
+
+The final host inspection returned this warning:
+
+```text
+The only discovered Visual Studio installation is incomplete and non-launchable, making it the likely reason vcpkg cannot locate MSVC. The exact missing component and original vcpkg error remain unknown; no compiler probe was available. No files or configuration were changed.
+```
+
+The driver independently verified `vswhere` reports `isComplete=false` and
+`isLaunchable=false`. The MSVC executable recorded by the earlier successful
+native build, under `VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe`, no longer
+exists. This is a shared-machine prerequisite problem, not evidence that the
+new triplet is defective. No system tools were installed, repaired, or removed.
+
+`go test -race ./...` could not run:
+
+```text
+go: -race requires cgo; enable cgo by setting CGO_ENABLED=1
+```
+
+The current environment has no available C compiler for that check. Native
+non-Windows execution and OS-level sandboxing are not claimed.
+
+### Known Issue Search Report
+
+#### Summary
+
+**KNOWN UNRESOLVED / LOCAL PREREQUISITE BLOCKED.** The team investigated the
+compiler-detection failure during the custom-triplet trial. Its discovery of
+[microsoft/vcpkg#52813](https://github.com/microsoft/vcpkg/issues/52813) is
+symptom-level context, not a confirmed fix for this machine.
+
+#### Failure Evidence
+
+The failing command was the team's `vcpkg install --only-downloads` batch for
+minja and zlib on `x64-windows-static-team`. It exited 1 in `detect_compiler`,
+before either package was built. The first causal CMake diagnostic was
+`No CMAKE_C_COMPILER could be found.` The cache contained
+`CMAKE_C_COMPILER:FILEPATH=CMAKE_C_COMPILER-NOTFOUND`.
+
+#### Host and Target
+
+Windows amd64; vcpkg `2026-09-26`; selected toolset `v145`; CMake from the system
+installation; Ninja 1.13.2 acquired by vcpkg. The team-created target selects x64,
+static libraries, and dynamic CRT. The standard x64-windows manifest trial later
+failed the same compiler check. Visual Studio now reports an incomplete,
+non-launchable installation.
+
+#### Search Coverage
+
+The team's retained GitHub calls include separate issue and PR searches in
+`microsoft/vcpkg` for `vcpkg Ninja compiler detection` (limit 10), the exact
+`No CMAKE_C_COMPILER could be found` phrase, and Windows compiler detection.
+It read issue 52813. The implementation driver also read that issue's body and
+comments and compared its proposed remedies with current local evidence.
+An initially malformed API search was rejected; the team continued with
+supported `gh search` calls. These searches do not establish exhaustive coverage
+or a confirmed applicable upstream fix.
+
+#### Matches
+
+| Report | State | Applicability |
+|---|---|---|
+| [microsoft/vcpkg#52813](https://github.com/microsoft/vcpkg/issues/52813) | Open when inspected | Same MSVC/v145 diagnostic, but reported tool versions and installation state differ; no fix adopted |
+
+#### Handoff
+
+Do not modify the port, change target linkage, bypass checks, or alter the shared
+machine to conceal this failure. Finish native acceptance only after the owner
+restores a complete C++ toolchain. Retain the successful earlier installations,
+current blocked reports, and team-created port/triplet work for review.
+
+### Evidence locations and remaining scope
+
+Evidence is retained under this implementation session's `files/` directory:
+`real-outputs/` contains reports and command logs; `real-registry/`,
+`acceptance-registry/`, and `complete-registry/` contain the team's successive
+isolated attempts. `run-real.ps1` accepts plain prompts and isolation flags.
+`vcpkg-agents.exe` is the final Windows build. The small external `consumer/`
+project is a manifest test input, not a hand-authored port.
+
+The old synthetic development fixture results are historical only. No live
+test supplying invented completed work remains in the Go test file. All owned
+live application processes have exited; no background helper is intentionally
+left running.
+
+Remaining acceptance: successful real-project publication through the final
+team, release-update and stable-commit builds, successful custom-triplet batch
+rebuild, optional Triplet Editor-to-Detector host-facts exchange, native Linux
+and macOS runs, and the larger platform-specific scenarios. Passing a unit test,
+cross-compile, dry run, or prerequisite-negative trial does not certify these.
 
 Source abbreviations:
 

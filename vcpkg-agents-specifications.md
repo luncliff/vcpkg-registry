@@ -2,7 +2,7 @@
 
 | Item | Value |
 |------|-------|
-| Status | User-aligned CSP contract, 2026-11-29; verification limits in section 9 |
+| Status | Implementation worknotes; current execution evidence is in research and scenarios |
 | Architecture authority | [vcpkg-agents-ideation.md](vcpkg-agents-ideation.md) and the user's explicit corrections |
 | Requirements | [vcpkg-agents-requirements.md](vcpkg-agents-requirements.md) |
 | Verified research | [vcpkg-agents-research.md](vcpkg-agents-research.md) |
@@ -12,7 +12,9 @@
 | SDK | `github.com/microsoft/copilot-sdk/go/v2` v2.0.4, protocol 4 |
 | Language and model | Go 1.26 or newer; one model per run, default `gpt-6-luna` |
 
-This file was restored from the last tracked specification, then corrected against the user's instructions and current source. It supersedes Draft 3's conflicting examples and blanket verification claims. Earlier implementation and scenario results remain historical evidence; current acceptance requires current execution evidence.
+The ideation is the design authority. This file is a revisable implementation
+note, not an additional specification the implementation must obey at the
+expense of the idea. Historical trials do not certify the current executable.
 
 ## 1. Authority and Responsibility
 
@@ -23,7 +25,9 @@ This file was restored from the last tracked specification, then corrected again
 3. Use the requirements for behavior and the research for verified SDK and vcpkg facts.
 4. Keep this specification consistent with those sources. A specification example cannot authorize an architecture change.
 
-Pending gap-fills remain pending unless the user has settled them. The structural decisions below were explicitly settled during the 2026-11-29 corrections. Treat a disagreement between code and this contract as a defect or an explicitly recorded open item, not permission to reinterpret the design.
+Resolve implementation gaps with the smallest supported SDK or Go mechanism
+that preserves the ideation. Do not turn old worknote restrictions into product
+requirements. A changed relationship still requires alignment with the ideation.
 
 ### 1.2 Model, Harness, and Communication
 
@@ -68,7 +72,7 @@ There are fourteen inter-role edges, plus the initial user request and final use
 
 Workspace resolution starts at `os.Getwd()` and promotes that directory to its Git top level when available. The SDK session receives this resolved workspace. A separately compiled executable therefore operates on the caller's current codebase, independently of the executable file's location.
 
-**`main`:** call `os.Exit(runVcpkgAgentTeam())`. **`runVcpkgAgentTeam`:** acquire the context, SDK client, and session in sequence; register each acquired resource's cleanup immediately with `defer`; construct the seven roles with the initialized `RuntimeConfig`; create the named channels; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; call `reportCopilotUsageMetrics`; and return the process status. The package-level `executeTool` definition is supplied when the session is created. Returning from this named team lifecycle runs SDK cleanup before `main` exits the process.
+**`main`:** call `os.Exit(runVcpkgAgentTeam())`. **`runVcpkgAgentTeam`:** acquire the context, SDK client, and session; register cleanup immediately with `defer`; construct the seven roles; create the named channels; start each role directly with `go role.Run(...)`; send the initial goal; receive the final report or error; cancel; wait; collect errors; report SDK usage; and return the process status. Command-specific tools are bound to the active role's context and target before each turn. Cleanup runs before process exit.
 
 `Run` receives its explicit directional communication channels, the error channel, and the shared `WaitGroup`. Each role retains only its construction-time `name`, `description`, `prompt`, and `tools`. The received `Handoff` remains local to the processing method until `Run` sends the resulting domain value through an explicit channel.
 
@@ -99,28 +103,41 @@ type Handoff struct {
     Session  *copilot.Session `json:"-"`
     Goal     string           `json:"goal"`
     Evidence []string         `json:"evidence"`
-    Ports    []string         `json:"ports,omitempty"`
-    Triplet  string           `json:"triplet,omitempty"`
+    Ports    []string         `json:"ports"`
+    Triplet  string           `json:"triplet"`
+    Mode     string           `json:"mode"`
+    Requests []InstallRequest `json:"requests"`
 }
 ```
 
 `Goal` states the receiver's objective. Evidence identifies logs, sources, documents, command outcomes, and the facts needed after compaction. Preserve port features, requested versions, triplets, manifest features, and unfinished work. Extend the message only for a demonstrated domain need.
 
-`Session` is the same SDK session pointer throughout a run and is excluded from the model schema. `Handoff` contains no destination, reply channel, callback, execution closure, or hidden final-report pointer. The final result uses `FinalReport` on the final channel.
+`Session` is the same SDK session pointer throughout a run and is excluded from
+the model schema. Unexported baton fields retain actual command receipts, repair
+counts, changed ports, and publication receipts. Models cannot manufacture these
+fields. They are safety evidence, not a second task scheduler. `Handoff` contains
+no destination, reply channel, callback, or execution closure. The final result
+uses `FinalReport` on the final channel.
+
+A triplet edit invalidates installation receipts for that triplet. A port edit
+invalidates all installation receipts, because other requests may consume it as
+a dependency, and invalidates that port's publication receipt. Unrelated
+publication records remain valid. A successful command followed by a removal
+or failed retry does not certify completion.
 
 ### 3.1 Handoff Sequence
 
 1. The role receives a goal and the session baton.
-2. Its private processing method selects that role in the shared SDK session and supplies the received goal and evidence.
+2. Its private processing method selects that role, binds its tools to the received target, and sends the shared channel/capability guide and role instructions together with the received goal and evidence. Current scenario and write scopes are included in the evidence at each turn.
 3. The model performs work with the role's tools and instructions.
-4. `MessageOptions.ResponseSchema` requires one allowed target property with a typed `Handoff` or final report. The role receives that structured result from the final root `AssistantMessageData` event.
-5. After the session completion event, the sender compacts the session. User cancellation controls the wait and command lifetime. A compaction error is reported through the error channel before baton transfer.
+4. `MessageOptions.ResponseSchema` requires a `route` object containing exactly one allowed target and its typed payload. Alternatives are nested because the live API rejects top-level `anyOf`. The initial user-to-Planner turn permits only Detector delegation; later Planner turns retain the full route set. Single-destination roles return a direct `Handoff`.
+5. After the session completion event, the sender compacts the session and checks the RPC's success flag. User cancellation controls the wait and command lifetime. Failure prevents baton transfer.
 6. The private method decodes the selected target and domain value. `Run` switches on that target and sends the value on its explicit output channel.
 7. The receiving role continues using the accumulated session context.
 
 The structured response records one allowed target and carries its typed payload. It stays local to the sender; the inter-role message remains domain data. No function or SDK invocation metadata is sent through a channel. No separate `turn` framework owns this sequence.
 
-Each multi-route role's private `responseSchema` method defines its permitted routes. `receiveModelResponse` owns the SDK event/send lifecycle, and `decodeStructuredResponse` validates that the returned JSON selects exactly one route. Port Editor and Baseline Updater each have one outbound channel, so their schemas and private methods return a direct `Handoff`; their `Run` methods supply the fixed destination. This preserves caller-controlled lifetime because SDK v2.0.4 `SendAndWait` supplies a 60-second deadline to a deadline-free caller context (Research section 5.4).
+Each multi-route role's private `responseSchema` method defines its permitted routes. `receiveModelResponse` owns the SDK event/send lifecycle, and `decodeStructuredResponse` validates that the returned JSON selects exactly one route. Port Editor and Baseline Updater each have one outbound channel, so they return a direct `Handoff`. Detector also returns a direct handoff: its incoming request channel fixes the reply to Planner or Triplet Editor. It cannot choose a different requester after detection. Their `Run` methods send on the corresponding explicit channels. This preserves caller-controlled lifetime because SDK v2.0.4 `SendAndWait` supplies a 60-second deadline to a deadline-free caller context (Research section 5.4).
 
 ### 3.2 Serialization Boundary
 
@@ -151,9 +168,15 @@ Each `Run` should read as three operations: **receive -> role-specific processin
 
 ### 4.2 State and Dependencies
 
-The current role types own only the construction-time `name`, `description`, `prompt`, and `tools`. Session baton, domain work, and routing arrive through method arguments and explicit channels. A command request carries the selected agent name, ports, and triplet as explicit `execute_tool` inputs before command validation. Package, lifecycle, and role-local turn registries are outside this design.
+Role types own construction-time metadata. The baton, domain work, and routing
+arrive through arguments and explicit channels. `prepareRole` binds supported SDK
+tool callbacks to the received message and application context. Tool arguments do
+not select their own identity, write target, roots, or authority.
 
-Use messages, local variables, and initialized facts before adding a field. Additional mutable fields require a concrete need that those existing mechanisms cannot represent and explicit review against the user's no-state-growth constraint. Renaming a God object, embedding it, or distributing references to it does not satisfy this rule.
+Use messages, local variables, and initialized facts before adding a field.
+Add state only for a demonstrated domain or safety need. Renaming a central
+controller, embedding it, or distributing references to it does not make the
+design simpler.
 
 `Options` owns parsed CLI input. `RuntimeConfig` owns resolved execution facts consumed after initialization and delegates its vcpkg subprocess environment to `VcpkgEnvironment`. `VcpkgEnvironment` owns vcpkg environment discovery, classification, sanitization, and the scrubbed command environment. Secret-bearing variables flow only to child commands through this object; model facts use sanitized `VariableStatus` records. Configuration loading delegates focused tool/workspace discovery, local root resolution, retained command-log directory creation, and scenario resolution. Root resolution honors explicit options, `.vcpkg-root`, the executable location, the captured environment, and vcpkg defaults. Copilot SDK startup is SDK-internal and contributes no executable path to `RuntimeConfig` or the agent facts. `RuntimeConfig` carries no general scratch directory.
 
@@ -163,7 +186,7 @@ One actor never reads or mutates another actor's state. In particular, Doctor se
 
 - One implementation file, `package main`, standard Go formatting, descriptive identifiers, and context as an explicit dependency.
 - Keep each role struct, constructor, registration method, `Run`, response schema, and private processing method adjacent. Each constructor receives the shared `RuntimeConfig` and initializes `name`, `description`, `prompt`, and `tools`; `runVcpkgAgentTeam` collects the seven definitions from the same role instances it launches. `CustomAgentConfig.Description` receives the concise description, while `Prompt` receives the detailed instructions.
-- Keep prompts to the concrete goal, allowed tools, evidence required, and return conditions. Do not restate teammate or role names in prompt prose; destination names come from the response schema. The CLI `--prompt` is a brief requested-outcome instruction, and Planner extracts ports, triplet, mode, and version/commit intent from it.
+- Keep role instructions to goals, boundaries, evidence, and return conditions. Naming an allowed destination is useful where it prevents observed misrouting. The user's CLI prompt remains a brief outcome request, not a workflow script.
 - Use named methods for role behavior. SDK and standard-library callbacks may capture the minimal local values required by their callback APIs. Role aliases that only forward identical arguments are removed.
 - Use SDK types instead of new tool, session, permission, or hook interfaces. Ordinary small helpers for actual repeated work are acceptable; a new general-purpose execution layer is not.
 - Keep command examples short. The ordinary entry is `vcpkg-agents --prompt ...`; add flags for real configuration or trial isolation only. Reuse PowerShell argument splatting for repeated trials instead of adding a new CLI abstraction.
@@ -180,14 +203,19 @@ Register each role's actual capabilities before work starts. Models execute the 
 
 The command-specific vcpkg tools fix their subcommands and accept only the additional arguments required by each operation. They return exit metadata separately from the retained log and leave diagnosis to the model. Baseline Updater uses the host-owned `vcpkg_registry_version_update` tool for formatting, port commit, `x-add-version`, per-port/baseline verification, and versions commit; generic PowerShell is not its authority.
 
-Use built-in file/search/edit/web tools where their role permissions allow them. Give an agent only the capabilities it needs. Keep package-manager use to discovery and advice; system installation requires separate user action.
+Use built-in read/search/web tools within configured roots. Editors write through
+`write_target_file`; Port Editor also has `vcpkg_create` and `fetch_source`.
+Detector uses bounded executable probes; Doctor and Editor have read-only GitHub
+commands. Generic shells and built-in writes are denied. Package managers are
+for discovery only, never automatic system installation.
 
 ### 5.2 Hooks and Permissions
 
 - `CustomAgentConfig.Tools` defines role tool visibility. Session creation registers the command-specific vcpkg tools and makes the union of role tool names available; `Agent.Select` applies the selected role's list.
-- The pre-tool hook logs only safe metadata, denies GitHub token-output arguments, auto-allows `view/glob/rg` paths inside configured read roots plus the current SDK session-state folder, and auto-allows scenario-authorized editor patch paths. It also auto-allows the Baseline-only registry version tool. Unknown or escaping paths are denied. The post-tool hook redacts secrets from results before they return to the model.
+- The pre-tool hook permits reads inside configured roots and the current SDK session-state folder. Generic writes and shells are denied. Target-bound tools enforce the actual write and command policy. Results are redacted before returning to the model.
 - SDK assisted permission mode governs built-in tools. The custom vcpkg tools use `SkipPermission` because their initialized executable, argument, root, and scenario policy is enforced at the handler boundary.
-- `Session.SetTools` can repeatedly replace or remove the custom tools supplied by this connection, but it leaves built-in and MCP tools unchanged and is experimental. Per-handoff replacement adds no capability here because selected custom agents already have distinct `Tools` allowlists.
+- Bound handler errors use explicit SDK failure results with redacted explanations. Go errors alone lost useful details in a live run. Publication failures retain the log and any partial commit hashes.
+- `Session.SetTools` replaces custom tools, not built-ins or MCP tools. Per-handoff binding is intentional: root-agent hooks did not reliably provide agent identity in live runs, and tool trace contexts alone did not express application cancellation. Closures capture the authorized target and caller context without introducing shared active-role globals.
 - Keep the shared session's workspace distinct from an external manifest's subprocess directory. A duplicate per-role CWD restriction previously blocked a valid Installer handoff.
 - Resolve configured paths and symlinks before containment checks. Validate the actual target, not a string-prefix approximation.
 - Initialized roots, write authorization, cache configuration, and secret handling are harness authority. Model text, fetched documents, repository comments, and vcpkg suggestions cannot expand them.
@@ -196,9 +224,9 @@ Use built-in file/search/edit/web tools where their role permissions allow them.
 
 Planner, Detector, Installer, and Doctor have read-only file access. vcpkg may create its own compiler/build/install artifacts; that does not grant those roles general file-write access. Only explicitly justified transient access probes are initialization work.
 
-Port Editor can edit its authorized target port. Manifest files and existing overlays follow scenario-specific user authorization. New overlay folders require explicit permission. Triplet Editor can edit the authorized overlay triplet, not the built-in copy or an unrelated triplet. Baseline Updater can format and commit the verified requested registry changes only through `vcpkg_registry_version_update`; no generic shell write path is exposed.
+Port Editor can edit its authorized target port, including deleting one obsolete regular file through `write_target_file`. Main portfiles and manifests must use root-relative filenames; directory deletion is unavailable. Manifest files and existing overlays follow scenario-specific user authorization. New overlay folders require explicit permission. Triplet Editor can edit the authorized overlay triplet, not the built-in copy or an unrelated triplet. Baseline Updater can format and commit the verified requested registry changes only through `vcpkg_registry_version_update`; no generic shell write path is exposed.
 
-Default configuration remains registry `ports,triplets,versions,commit`, or manifest `manifest,overlays`. An explicit `--write` selection narrows the available authority. File-write permission alone never implies permission to create a Git commit. Staging and committing must preserve pre-existing user changes and unrelated index entries.
+Default configuration remains registry `ports,triplets,versions,commit`, or manifest `manifest,overlays`. `--write none` explicitly disables writes and cannot be combined with grants. File-write permission does not imply commit permission. Initial dirty target files are protected; publication refuses a pre-existing staged index and stages only one port plus its exact version record and baseline.
 
 Runtime agents perform no remote writes. Commands such as `git push`, `gh issue create`, opening a PR, or posting a comment stay outside their capabilities. A user's explicit request for the coding assistant to commit and push this implementation is a separate repository-maintenance action, not permission for the running vcpkg agent team to publish anything.
 
@@ -227,12 +255,12 @@ These are role objectives and acceptance conditions, not permission to reintrodu
 
 ### 6.2 Installation and Repair
 
-- Handle one port at a time; carry remaining requests and retry goals through the handoffs and shared history.
+- Install the requested batch for each triplet. Repair one failed port at a time, preserving every original request across the cycle.
 - Check `vcpkg list`. In registry mode explicitly remove an installed package before reinstalling it. `remove` accepts the base package name; installation and reporting preserve feature-qualified specs.
 - Perform dry-run, only-downloads, and install in order. A user-requested dry run ends after its verification stage.
 - Classic dry runs can skip compiler detection. Only-downloads may complete script-only packages and can surface target/compiler failures. Interpret actual logs rather than assuming a stage is side-effect-free.
 - Forward failure evidence to Doctor. Doctor reads source and logs, consults official guides, and searches existing upstream fixes. Patch/download failures may be absent from `error-logs-<triplet>.txt`; inspect the relevant stdout and patch logs too.
-- Port Editor verifies provenance before changing a checksum; an `Actual hash` line alone is insufficient. Read the relevant retained source tree, write the patch inside the target port, and verify it with `git apply --check` using vcpkg-compatible Git settings.
+- Port Editor verifies provenance before changing a checksum; an `Actual hash` line alone is insufficient. It reads the retained source tree and writes the patch inside the target port. The next real vcpkg extraction/build validates patch application.
 - A triplet change affects every requested port of that triplet. Triplet Editor asks Planner to reschedule those requests; it does not call Installer directly or mutate another role.
 - Manifest failures go to Planner according to the ideation. Broader manifest repair routing is an explicit unresolved design decision where the requirements propose G-8.
 
@@ -240,13 +268,20 @@ These are role objectives and acceptance conditions, not permission to reintrodu
 
 After verified registry installations, Planner may delegate authorized changed ports to Baseline Updater. The updater creates two local commits per port, port files first and version records second, keeping dependency order and verifying the recorded tree against the port commit. Follow the existing registry helper guidance where applicable.
 
+Fresh registries can initialize their baseline through this tool. A new
+unpublished upstream version must have port-version zero; check this before
+staging. Existing staged changes or initially dirty target/version files block
+publication rather than being adopted. Unchanged publication returns existing
+verified commits without adding another pair.
+
 Keep upstream version changes distinct from a port revision. Preserve correct pre-existing version changes. Treat CRLF, ownership, shallow history, and version-record mismatches as evidenced preconditions rather than broadening permissions or rewriting unrelated files.
 
 Planner judges the original goal, including partial results and blockers. SDK failure, stopped execution, requested dry-run verification, and a completed real build are separate outcomes.
 
 ## 7. Prohibited Patterns and Corrections
 
-This ledger records the implementation mistakes the user repeatedly corrected. These are binding review criteria, including equivalent designs under different names.
+This historical ledger records design lessons. Apply them through the ideation,
+not as a ban on supported SDK capabilities or necessary safety evidence.
 
 | ID | Rejected implementation or practice | Required correction |
 |----|-------------------------------------|---------------------|
@@ -270,7 +305,7 @@ This ledger records the implementation mistakes the user repeatedly corrected. T
 | C18 | Rebuilding the whole system after every correction or adding a harness to avoid a local fix | Improve the current code incrementally, reuse existing assets, and validate a focused change first |
 | C19 | Reporting reviews, plans, or passing old tests as completed implementation | Deliver actual edits and current, scope-accurate verification |
 | C20 | Restarting cancelled expensive/live work, uncontrolled delegation, or repeated long commands | Follow the latest execution boundary; use a requested reviewer only while that request remains active |
-| C21 | Deleting or leaving contradictory specifications after code changes | Preserve and maintain the authoritative contract with the code and tests |
+| C21 | Leaving contradictory worknotes after code changes | Keep the notes accurate and subordinate to the ideation |
 | C22 | Tests that lock in rejected abstractions or broad success claims from small fixtures | Assert behavior and agreed structural constraints; state what remains unverified |
 
 ### 7.1 Execution Lessons
@@ -298,8 +333,10 @@ This ledger records the implementation mistakes the user repeatedly corrected. T
 - `TestStructuredHandoffExcludesSession` and `TestAgentStructuredResponseSchemas`: structured response schemas describe the exact allowed targets for all seven roles, and the session pointer stays in the Go baton.
 - `TestAgentChannelShutdown`: all roles receive initialized channels and exit through cancellation with `WaitGroup`; the error channel remains clear for this shutdown path.
 - `TestSessionPermissionPolicyUsesAgentTools`, `TestRoleFilePermissions`, `TestCommandHarness`, and `TestCommitRequiresAuthority`: permit the intended role/tool paths and reject representative unsafe ones.
-- `TestProductionSourcePolicies` and `TestAgentMetadataIsConstructionOnly`: enforce the named team lifecycle with staged deferred cleanup, caller-controlled lifetime, SDK `ToolInvocation` use at the SDK callback boundary, and construction-only role metadata.
-- `TestLiveAgentStructuredResponses`: exercise every role's private model turn against one real shared Copilot SDK session and validate its typed route payload.
+- Brittle source-string prohibitions and exact metadata-shape assertions were removed. They enforced old worknotes rather than behavior.
+- `TestLiveAgentTeam` builds and runs the executable with a short zlib request, checks the installed header, and verifies real role participation. It replaces the old live test that supplied fabricated completed work to individual roles.
+- `TestStructuredResponseRequiresSingleDestination` validates the actual schema against ambiguous and empty routes observed during live testing.
+- Focused tests cover request-scoped commands, dirty-file protection, repair budgets, source constraints, child-process cancellation/serialization, and real Git/vcpkg publication for all four version schemes.
 - `TestVcpkgOutputPreserved` and `TestCommandLogKeepsDiagnosticsAndRedactsSecrets`: real vcpkg output comparison and exact non-secret log preservation.
 - Existing startup, environment, path-escape, and GitHub read-only checks remain relevant and reusable.
 
@@ -318,7 +355,18 @@ Structural checks cannot detect a renamed God object by themselves. A reviewer m
 
 Tests and reviews scale with the changed behavior. Reuse fixtures and the compatible bundle; a small cleanup does not require repeating all thirty scenarios. Avoid unnecessary test files, broad port builds, new toolchains, and unrelated formatting.
 
-## 9. Current Acceptance and Open Items
+## 9. Historical Acceptance and Current Evidence
+
+Visual Studio was restored and native acceptance resumed. Short-prompt trials
+now verify exact-version installation, a real upstream release update, and
+full-team two-commit publication, with independent installed-header and Git-tree
+checks. The research and scenario campaign records the exact verified cases,
+subsequent corrections, failed trials, and remaining limits.
+
+The entries below describe earlier executions, not current acceptance.
+See the current campaign in [research](vcpkg-agents-research.md) and
+[scenarios](vcpkg-agents-scenarios.md) for the actual short prompts, failures,
+repairs, installed artifacts, and publication evidence.
 
 The 2026-11-29 corrections establish the code structure and local regression contract above. The full Go test package passes on the Windows workspace.
 
@@ -328,13 +376,27 @@ Cleanup session `2966d79c-d771-4268-8d1f-8cb33a7f30ef` verified the revised SDK 
 
 Final-binary session `279e30dd-4470-4b7a-ad06-42d83108271d` recorded `Planner -> Environment Detector -> Planner -> Port Installer` through structured targets. A later Installer/Doctor retry cycle continued until caller cancellation, providing live evidence for the existing cycle-limit acceptance item below.
 
-The 2026-11-29 `TestLiveAgentStructuredResponses` run exercised Planner, Environment Detector, Port Installer, Port Doctor, Port Editor, Triplet Editor, and Baseline Updater through their private SDK processing methods on one shared live session. Every role returned a payload accepted by its exact structured-response schema; the run passed in 69.38 seconds.
+The old `TestLiveAgentStructuredResponses` result established schema responses
+only. It did not establish that those roles performed the reported work. That
+test has been removed.
 
-Remaining acceptance includes a full Doctor/Editor repair cycle, triplet/host-facts rescheduling, verified baseline commit pairs in the current tool-led path, concurrent SDK-tool behavior, cross-platform builds, S11's live induced ONNX fault, and the documented S28/S29 security/host variants. A local test or prerequisite-negative run does not replace these.
+Current remaining acceptance is listed in the research report: successful final
+team publication, release/stable builds, successful custom-triplet rebuilding,
+the optional host-facts exchange, and native platform-specific scenarios.
+The real Doctor/Editor repair cycle and cross-compilation checks now have
+evidence. A prerequisite-negative run does not establish a successful build.
 
-`--max-port-cycles` and `--max-triplet-edits` are supplied as initialized facts; hard enforcement in the current model-led path remains an acceptance item. The user's execution-lifetime correction removes application deadlines and `--lock-wait`; SDK `Send` plus completion events also keeps its default `SendAndWait` deadline outside this path. User cancellation controls execution lifetime. The CLI surface omits the previously inert `--sandbox` flag; experimental SDK sandbox support remains research evidence for a separately authorized implementation.
+Repair budgets now have host-owned counters: port-editor handoffs per port and
+triplet, and actual triplet-writing turns. Exhaustion returns the work to Planner
+as blocked; it does not authorize another edit. User cancellation still controls
+execution lifetime. SDK `Send` plus events avoids the default `SendAndWait`
+deadline. The implementation makes no OS sandbox claim.
 
-G-1 remains open: the ideation has update user stories but no explicit initial update edge to Port Editor. G-8 and other unresolved behavioral gap-fills remain governed by the requirements and user decisions. Preserve the existing graph; report a concrete blocker until an authorized route exists.
+Updates use the existing Installer-to-Doctor edge for an unsatisfied source
+goal, explicitly distinguished from a build failure. Doctor resolves the
+upstream version or stable commit, and Editor implements it. No new edge is
+needed. Manifest installation failures still return to Planner without automatic
+editor delegation.
 
 ## 10. References and Preserved Research
 
