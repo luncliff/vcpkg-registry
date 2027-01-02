@@ -48,7 +48,7 @@ jobs:
           Move-Item -Path "test/self-hosted.json" -Destination "test/vcpkg.json" -Force
         shell: pwsh
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         name: "Setup vcpkg(${{ matrix.vcpkg_tag }})"
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
@@ -66,7 +66,7 @@ jobs:
           "VCPKG_DEFAULT_BINARY_CACHE=$CachePath" >> ${env:GITHUB_ENV}
         shell: pwsh
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         name: "Run vcpkg(x64-windows, ${{ matrix.vcpkg_tag }})"
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
@@ -80,7 +80,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         name: "Run vcpkg(arm64-windows, ${{ matrix.vcpkg_tag }})"
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
@@ -129,7 +129,7 @@ jobs:
         run: |
           Move-Item -Path "test/self-hosted.json" -Destination "test/vcpkg.json" -Force
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         name: "Setup vcpkg"
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
@@ -176,7 +176,7 @@ jobs:
           & "$env:CUDA_PATH/bin/nvcc.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "CUDA compiler check failed" }
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         name: "Run vcpkg(x64-windows)"
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
@@ -211,7 +211,7 @@ jobs:
         with:
           msbuild-architecture: x64
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         name: "Setup vcpkg"
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
@@ -228,7 +228,7 @@ jobs:
           "VCPKG_DEFAULT_BINARY_CACHE=$CachePath" >> ${env:GITHUB_ENV}
         shell: pwsh
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
           vcpkgGitCommitId: "9eec002df1cd109f8f104cd966a763daf9751489" # 2026.10.16

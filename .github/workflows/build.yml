@@ -53,7 +53,7 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION }}
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
           vcpkgGitCommitId: "9eec002df1cd109f8f104cd966a763daf9751489" # 2026.10.16
@@ -146,7 +146,7 @@ jobs:
 
       - name: "Run vcpkg(host-tools)" # skip temporary
         if: false
-        uses: lukka/run-vcpkg@v11.6
+        uses: lukka/run-vcpkg@v11.7
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
           vcpkgGitCommitId: "9eec002df1cd109f8f104cd966a763daf9751489" # 2026.10.16
@@ -182,7 +182,7 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION }}
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
           vcpkgGitCommitId: "9eec002df1cd109f8f104cd966a763daf9751489" # 2026.10.16
@@ -256,7 +256,7 @@ jobs:
           # github.workspace is a host path; the runner translates only a leading one for the container
           echo "VCPKG_OVERLAY_PORTS=$GITHUB_WORKSPACE/ports:$GITHUB_WORKSPACE/test/ports" >> "$GITHUB_ENV"
 
-      - uses: lukka/run-vcpkg@v11.6
+      - uses: lukka/run-vcpkg@v11.7
         with:
           vcpkgDirectory: "${{ runner.temp }}/vcpkg"
           vcpkgJsonGlob: "test/vcpkg.json"
